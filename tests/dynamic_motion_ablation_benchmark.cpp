@@ -1407,6 +1407,47 @@ int main() {
                         tracked
                             ->stability_updates
                     );
+
+                if (
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::
+                            HystereticDualTimescaleFusion
+                ) {
+                    std::cout
+                        << "  H tracked state"
+                        << " | dynamic scan "
+                        << scan_index -
+                            kWarmupScans +
+                            1
+                        << " | Pp="
+                        << tracked
+                            ->stability
+                            .persistent
+                        << " | Pt="
+                        << tracked
+                            ->stability
+                            .transient
+                        << " | Pd="
+                        << tracked
+                            ->stability
+                            .dynamic
+                        << " | G="
+                        << tracked
+                            ->map_persistence_trust
+                        << " | map z="
+                        << tracked
+                            ->mean
+                            .z()
+                        << " | raw obs="
+                        << tracked
+                            ->observations
+                        << " | effective obs="
+                        << tracked
+                            ->effective_observations
+                        << '\n';
+                }
             }
         }
 
