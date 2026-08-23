@@ -1312,6 +1312,47 @@ int main() {
                             result
                                 .mean_map_fusion_weight
                         );
+
+                /*
+                 * Candidate lifecycle diagnostics.
+                 *
+                 * Print only variant I during the
+                 * dynamic part of the sequence.
+                 */
+                if (
+                    scan_index >=
+                        kWarmupScans &&
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::CandidateProbation
+                ) {
+                    std::cout
+                        << "  I candidate lifecycle"
+                        << " | dynamic scan "
+                        << scan_index -
+                            kWarmupScans +
+                            1
+                        << " | matched="
+                        << result
+                            .map_fusion_matched_points
+                        << " | unmatched="
+                        << result
+                            .map_fusion_unmatched_points
+                        << " | candidate points="
+                        << result
+                            .map_fusion_candidate_points
+                        << " | promoted="
+                        << result
+                            .map_fusion_promoted_candidates
+                        << " | expired="
+                        << result
+                            .map_fusion_expired_candidates
+                        << " | active candidates="
+                        << result
+                            .map_candidate_voxels
+                        << '\n';
+                }
             }
 
             const auto tracked =

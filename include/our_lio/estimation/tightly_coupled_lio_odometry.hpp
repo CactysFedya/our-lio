@@ -91,6 +91,22 @@ struct TightlyCoupledLioResult {
     double mean_map_fusion_weight = 1.0;
 
     std::size_t map_fusion_matched_points = 0;
+
+    /*
+     * Candidate/probation observability.
+     *
+     * These are diagnostics only and do not affect
+     * estimation or map policy.
+     */
+    std::size_t map_fusion_unmatched_points = 0;
+
+    std::size_t map_fusion_candidate_points = 0;
+
+    std::size_t map_fusion_promoted_candidates = 0;
+
+    std::size_t map_fusion_expired_candidates = 0;
+
+    std::size_t map_candidate_voxels = 0;
 };
 
 class TightlyCoupledLioOdometry {

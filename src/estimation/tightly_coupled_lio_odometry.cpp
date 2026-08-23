@@ -303,6 +303,18 @@ TightlyCoupledLioOdometry::process(
         result.map_fusion_matched_points =
             fusion.matched_points;
 
+        result.map_fusion_unmatched_points =
+            fusion.unmatched_points;
+
+        result.map_fusion_candidate_points =
+            fusion.candidate_points;
+
+        result.map_fusion_promoted_candidates =
+            fusion.promoted_candidates;
+
+        result.map_fusion_expired_candidates =
+            fusion.expired_candidates;
+
         result.map_update_accepted_points =
             world_cloud.size();
 
@@ -341,6 +353,9 @@ TightlyCoupledLioOdometry::process(
 
     result.map_voxels =
         map_.voxelCount();
+
+    result.map_candidate_voxels =
+        map_.candidateCount();
 
     result.success = true;
 
