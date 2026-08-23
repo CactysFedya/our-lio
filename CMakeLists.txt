@@ -147,3 +147,25 @@ add_test(
     NAME deskew_test
     COMMAND deskew_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/estimation/imu_integration.cpp
+)
+
+add_executable(
+    lio_integration_test
+    tests/lio_integration_test.cpp
+)
+
+target_link_libraries(
+    lio_integration_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME lio_integration_test
+    COMMAND lio_integration_test
+)
