@@ -216,26 +216,91 @@ VoxelMap::insertStabilityAware(
             const Surfel& surfel =
                 match->surfel;
 
+            /*
+             * Fast current-state geometry confidence.
+             *
+             * This is the frozen historical
+             * stability-aware fusion rule.
+             */
+            double fast_geometry_weight =
+                1.0;
+
             if (
-                surfel.stability_updates <
+                surfel.stability_updates >=
                 options.warmup_updates
             ) {
-                geometry_weight =
-                    1.0;
-            } else {
-                geometry_weight =
+                fast_geometry_weight =
                     surfel.stability.persistent +
                     transient_scale *
                         surfel.stability.transient +
                     dynamic_scale *
                         surfel.stability.dynamic;
 
-                geometry_weight =
+                fast_geometry_weight =
                     std::clamp(
-                        geometry_weight,
+                        fast_geometry_weight,
                         minimum_weight,
                         1.0
                     );
+            }
+
+            if (
+                options.use_map_persistence_trust
+            ) {
+                /*
+                 * Experimental slow-only ablation:
+                 *
+                 *   w_map = G_t
+                 *
+                 * Retained because it demonstrates that
+                 * replacing the fast response with a
+                 * slow state is insufficient.
+                 */
+                if (
+                    surfel.map_persistence_updates <
+                    options.warmup_updates
+                ) {
+                    geometry_weight =
+                        1.0;
+                } else {
+                    geometry_weight =
+                        std::clamp(
+                            surfel.map_persistence_trust,
+                            minimum_weight,
+                            1.0
+                        );
+                }
+            } else if (
+                options.cap_with_map_persistence_trust &&
+                surfel.map_persistence_updates >=
+                    options.warmup_updates
+            ) {
+                /*
+                 * Hysteretic dual-timescale map fusion.
+                 *
+                 * Fast attack:
+                 *   current HMM can immediately suppress.
+                 *
+                 * Slow release:
+                 *   long-term map trust can keep geometry
+                 *   suppressed after current residuals
+                 *   become small again.
+                 */
+                const double slow_geometry_weight =
+                    std::clamp(
+                        surfel.map_persistence_trust,
+                        minimum_weight,
+                        1.0
+                    );
+
+                geometry_weight =
+                    std::min(
+                        fast_geometry_weight,
+                        slow_geometry_weight
+                    );
+            } else {
+                geometry_weight =
+                    fast_geometry_weight;
             }
         }
 

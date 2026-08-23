@@ -195,6 +195,29 @@ struct StabilityMapFusionOptions {
     std::size_t warmup_updates = 3;
 
     /*
+     * When enabled, long-term geometry fusion uses
+     * slow map persistence G_t instead of the fast
+     * P(P/T/D) mixture.
+     *
+     * Disabled by default to preserve the historical
+     * stability-aware fusion behavior.
+     */
+    bool use_map_persistence_trust = false;
+
+    /*
+     * Conservative dual-timescale fusion:
+     *
+     *   w_map = min(w_fast, G_t)
+     *
+     * Fast temporal evidence can suppress geometry
+     * immediately, while slow persistence prevents
+     * premature recovery.
+     *
+     * Disabled by default.
+     */
+    bool cap_with_map_persistence_trust = false;
+
+    /*
      * Persistent state has implicit weight 1.
      */
     double transient_geometry_scale = 0.20;

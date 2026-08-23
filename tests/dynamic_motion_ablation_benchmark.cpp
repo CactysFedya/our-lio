@@ -761,6 +761,8 @@ enum class AblationMode {
     WeightingFusionLegacyAssociation,
     FullSplitAssociation,
     SplitTemporalLegacyFusion,
+    DualTimescaleFusion,
+    HystereticDualTimescaleFusion,
     Count
 };
 
@@ -778,7 +780,9 @@ constexpr std::array<
     "C fusion-only",
     "D weighting+fusion legacy-assoc",
     "E full split-assoc",
-    "F split-temporal legacy-fusion"
+    "F split-temporal legacy-fusion",
+    "G slow-only dual-timescale fusion",
+    "H hysteretic dual-timescale fusion"
 };
 
 TightlyCoupledLioOptions
@@ -824,7 +828,11 @@ ablationOptions(
         mode ==
             AblationMode::FullSplitAssociation ||
         mode ==
-            AblationMode::SplitTemporalLegacyFusion;
+            AblationMode::SplitTemporalLegacyFusion ||
+        mode ==
+            AblationMode::DualTimescaleFusion ||
+        mode ==
+            AblationMode::HystereticDualTimescaleFusion;
 
     const bool use_fusion =
         mode ==
@@ -834,7 +842,11 @@ ablationOptions(
         mode ==
             AblationMode::FullSplitAssociation ||
         mode ==
-            AblationMode::SplitTemporalLegacyFusion;
+            AblationMode::SplitTemporalLegacyFusion ||
+        mode ==
+            AblationMode::DualTimescaleFusion ||
+        mode ==
+            AblationMode::HystereticDualTimescaleFusion;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -889,7 +901,11 @@ ablationOptions(
         mode ==
             AblationMode::FullSplitAssociation ||
         mode ==
-            AblationMode::SplitTemporalLegacyFusion;
+            AblationMode::SplitTemporalLegacyFusion ||
+        mode ==
+            AblationMode::DualTimescaleFusion ||
+        mode ==
+            AblationMode::HystereticDualTimescaleFusion;
 
     if (
         split_temporal_association
@@ -918,7 +934,11 @@ ablationOptions(
         mode ==
             AblationMode::FusionOnly ||
         mode ==
-            AblationMode::FullSplitAssociation;
+            AblationMode::FullSplitAssociation ||
+        mode ==
+            AblationMode::DualTimescaleFusion ||
+        mode ==
+            AblationMode::HystereticDualTimescaleFusion;
 
     if (
         use_fusion &&
@@ -935,6 +955,26 @@ ablationOptions(
             .association
             .tangent_weight =
                 0.25;
+    }
+
+    if (
+        mode ==
+        AblationMode::DualTimescaleFusion
+    ) {
+        options
+            .stability_map_fusion
+            .use_map_persistence_trust =
+                true;
+    }
+
+    if (
+        mode ==
+        AblationMode::HystereticDualTimescaleFusion
+    ) {
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
     }
 
     return options;
@@ -967,6 +1007,9 @@ struct AblationDiagnostics {
 
     double final_map_z =
         0.0;
+
+    double final_map_persistence_trust =
+        1.0;
 
     double final_effective_observations =
         0.0;
@@ -1358,6 +1401,11 @@ int main() {
                     .z();
 
         diagnostics[i]
+            .final_map_persistence_trust =
+                tracked
+                    ->map_persistence_trust;
+
+        diagnostics[i]
             .final_raw_observations =
                 tracked
                     ->observations;
@@ -1491,6 +1539,12 @@ int main() {
                 << "  final Pdynamic:   "
                 << diagnostics[i]
                        .final_dynamic_probability
+                << '\n';
+
+            std::cout
+                << "  final map persistence trust: "
+                << diagnostics[i]
+                       .final_map_persistence_trust
                 << '\n';
 
             std::cout
