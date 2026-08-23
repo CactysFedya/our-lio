@@ -429,3 +429,35 @@ add_test(
     NAME stability_feedback_sequence_test
     COMMAND stability_feedback_sequence_test
 )
+
+add_executable(
+    stability_aware_map_update_test
+    tests/stability_aware_map_update_test.cpp
+)
+
+target_link_libraries(
+    stability_aware_map_update_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME stability_aware_map_update_test
+    COMMAND stability_aware_map_update_test
+)
+
+add_executable(
+    stability_aware_map_fusion_test
+    tests/stability_aware_map_fusion_test.cpp
+)
+
+target_link_libraries(
+    stability_aware_map_fusion_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME stability_aware_map_fusion_test
+    COMMAND stability_aware_map_fusion_test
+)

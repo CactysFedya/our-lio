@@ -36,6 +36,16 @@ struct Surfel {
 
     std::size_t observations = 0;
 
+    /*
+     * Effective number of geometric observations
+     * after stability-aware weighting.
+     *
+     * For ordinary insert():
+     *
+     * effective_observations == observations.
+     */
+    double effective_observations = 0.0;
+
     double planarity = 0.0;
 
     bool valid = false;
@@ -110,6 +120,82 @@ private:
     > evidence_;
 };
 
+struct StabilityMapUpdateOptions {
+    /*
+     * Disabled by default:
+     *
+     * frozen V3.2 behavior remains unchanged.
+     */
+    bool enabled = false;
+
+    /*
+     * Before enough temporal observations exist,
+     * treat geometry neutrally and allow insertion.
+     */
+    std::size_t warmup_updates = 3;
+
+    /*
+     * Existing surfels must be sufficiently
+     * persistent before new points are allowed to
+     * modify their geometric statistics.
+     */
+    double minimum_persistent_probability = 0.50;
+
+    /*
+     * Completely new geometry currently enters the
+     * map normally.
+     *
+     * A candidate/probation layer will later replace
+     * this simple policy.
+     */
+    bool allow_unmatched_points = true;
+};
+
+struct StabilityMapUpdateResult {
+    PointCloud accepted_cloud;
+
+    std::size_t matched_points = 0;
+
+    std::size_t unmatched_points = 0;
+
+    std::size_t rejected_points = 0;
+};
+
+struct StabilityMapFusionOptions {
+    /*
+     * Fresh/untrained surfels are fused normally.
+     */
+    std::size_t warmup_updates = 3;
+
+    /*
+     * Persistent state has implicit weight 1.
+     */
+    double transient_geometry_scale = 0.20;
+
+    double dynamic_geometry_scale = 0.01;
+
+    double minimum_geometry_weight = 0.01;
+
+    /*
+     * New geometry without an existing map
+     * correspondence is currently allowed normally.
+     *
+     * Later this must be improved using free-space /
+     * novelty evidence.
+     */
+    double unmatched_geometry_weight = 1.0;
+
+    double max_match_plane_distance = 0.30;
+};
+
+struct MapFusionResult {
+    std::size_t points = 0;
+
+    std::size_t matched_points = 0;
+
+    double mean_geometry_weight = 0.0;
+};
+
 class VoxelMap {
 public:
     explicit VoxelMap(
@@ -120,6 +206,19 @@ public:
 
     void insert(
         const PointCloud& cloud
+    );
+
+    /*
+     * Fuse corrected LiDAR geometry using the
+     * CURRENT temporal state of matched surfels.
+     *
+     * Call this only after post-fit evidence has
+     * updated stability for the scan.
+     */
+    [[nodiscard]]
+    MapFusionResult insertStabilityAware(
+        const PointCloud& cloud,
+        const StabilityMapFusionOptions& options = {}
     );
 
     void finalize();
@@ -166,6 +265,20 @@ public:
         const TemporalStabilityOptions& options = {}
     );
 
+    /*
+     * Filter a world-frame cloud before it modifies
+     * persistent map geometry.
+     *
+     * Uses CURRENT stability state, normally S(k)
+     * after post-fit temporal evidence was applied.
+     */
+    [[nodiscard]]
+    StabilityMapUpdateResult filterMapUpdateCloud(
+        const PointCloud& world_cloud,
+        double max_plane_distance,
+        const StabilityMapUpdateOptions& options
+    ) const;
+
     [[nodiscard]]
     std::size_t voxelCount() const noexcept;
 
@@ -179,6 +292,13 @@ private:
         Mat3 sum_outer = Mat3::Zero();
 
         std::size_t count = 0;
+
+        /*
+         * Sum of geometric fusion weights.
+         *
+         * Ordinary insertion contributes 1.0.
+         */
+        double weight_sum = 0.0;
 
         /*
          * Derived geometry snapshot.

@@ -155,7 +155,125 @@ void VoxelMap::insert(
             point.position.transpose();
 
         ++voxel.count;
+
+        voxel.weight_sum +=
+            1.0;
     }
+}
+
+MapFusionResult
+VoxelMap::insertStabilityAware(
+    const PointCloud& cloud,
+    const StabilityMapFusionOptions& options
+) {
+    MapFusionResult result;
+
+    double total_weight =
+        0.0;
+
+    const double transient_scale =
+        std::clamp(
+            options.transient_geometry_scale,
+            0.0,
+            1.0
+        );
+
+    const double dynamic_scale =
+        std::clamp(
+            options.dynamic_geometry_scale,
+            0.0,
+            1.0
+        );
+
+    const double minimum_weight =
+        std::clamp(
+            options.minimum_geometry_weight,
+            0.0,
+            1.0
+        );
+
+    const double unmatched_weight =
+        std::clamp(
+            options.unmatched_geometry_weight,
+            minimum_weight,
+            1.0
+        );
+
+    for (const auto& point : cloud) {
+        double geometry_weight =
+            unmatched_weight;
+
+        const auto match =
+            findBestSurfelMatch(
+                point.position,
+                options.max_match_plane_distance
+            );
+
+        if (match.has_value()) {
+            ++result.matched_points;
+
+            const Surfel& surfel =
+                match->surfel;
+
+            if (
+                surfel.stability_updates <
+                options.warmup_updates
+            ) {
+                geometry_weight =
+                    1.0;
+            } else {
+                geometry_weight =
+                    surfel.stability.persistent +
+                    transient_scale *
+                        surfel.stability.transient +
+                    dynamic_scale *
+                        surfel.stability.dynamic;
+
+                geometry_weight =
+                    std::clamp(
+                        geometry_weight,
+                        minimum_weight,
+                        1.0
+                    );
+            }
+        }
+
+        auto& voxel =
+            voxels_[
+                keyFromPoint(
+                    point.position
+                )
+            ];
+
+        voxel.sum +=
+            geometry_weight *
+            point.position;
+
+        voxel.sum_outer +=
+            geometry_weight *
+            point.position *
+            point.position.transpose();
+
+        voxel.weight_sum +=
+            geometry_weight;
+
+        ++voxel.count;
+
+        total_weight +=
+            geometry_weight;
+
+        ++result.points;
+    }
+
+    if (result.points > 0) {
+        result.mean_geometry_weight =
+            total_weight /
+            static_cast<double>(
+                result.points
+            );
+    }
+
+    return result;
 }
 
 void VoxelMap::finalize() {
@@ -180,10 +298,15 @@ void VoxelMap::finalize() {
             continue;
         }
 
+        if (
+            voxel.weight_sum <=
+            1e-12
+        ) {
+            continue;
+        }
+
         const double n =
-            static_cast<double>(
-                voxel.count
-            );
+            voxel.weight_sum;
 
         const Vec3 mean =
             voxel.sum /
@@ -278,6 +401,9 @@ void VoxelMap::finalize() {
 
         surfel.observations =
             voxel.count;
+
+        surfel.effective_observations =
+            voxel.weight_sum;
 
         surfel.planarity =
             planarity;
@@ -550,6 +676,106 @@ void VoxelMap::applyStabilityEvidence(
         voxel.surfel.stability_updates =
             voxel.stability_updates;
     }
+}
+
+StabilityMapUpdateResult
+VoxelMap::filterMapUpdateCloud(
+    const PointCloud& world_cloud,
+    const double max_plane_distance,
+    const StabilityMapUpdateOptions& options
+) const {
+    StabilityMapUpdateResult result;
+
+    result.accepted_cloud.reserve(
+        world_cloud.size()
+    );
+
+    /*
+     * Frozen historical behavior.
+     */
+    if (!options.enabled) {
+        result.accepted_cloud =
+            world_cloud;
+
+        return result;
+    }
+
+    const double minimum_persistent =
+        std::clamp(
+            options.minimum_persistent_probability,
+            0.0,
+            1.0
+        );
+
+    for (
+        const auto& point :
+        world_cloud
+    ) {
+        const auto match =
+            findBestSurfelMatch(
+                point.position,
+                max_plane_distance
+            );
+
+        if (!match.has_value()) {
+            ++result.unmatched_points;
+
+            if (
+                options.allow_unmatched_points
+            ) {
+                result.accepted_cloud.push_back(
+                    point
+                );
+            } else {
+                ++result.rejected_points;
+            }
+
+            continue;
+        }
+
+        ++result.matched_points;
+
+        const Surfel& surfel =
+            match->surfel;
+
+        /*
+         * Untrained map elements are neutral.
+         */
+        if (
+            surfel.stability_updates <
+            options.warmup_updates
+        ) {
+            result.accepted_cloud.push_back(
+                point
+            );
+
+            continue;
+        }
+
+        /*
+         * Long-lived geometry is updated only when
+         * current posterior belief says this map
+         * element is persistent.
+         *
+         * Transient and dynamic observations still
+         * exist in the temporal model but do NOT
+         * corrupt persistent geometric statistics.
+         */
+        if (
+            surfel.stability.persistent >=
+            minimum_persistent
+        ) {
+            result.accepted_cloud.push_back(
+                point
+            );
+
+            continue;
+        }
+
+        ++result.rejected_points;
+    }
+
+    return result;
 }
 
 std::size_t

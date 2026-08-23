@@ -266,9 +266,61 @@ TightlyCoupledLioOdometry::process(
             state_.pose
         );
 
-    map_.insert(
-        world_cloud
-    );
+    /*
+     * ------------------------------------------------
+     * Map geometry update
+     * ------------------------------------------------
+     *
+     * Two intentionally separate modes are kept for
+     * later ablation:
+     *
+     * 1. hard stability gate;
+     * 2. probabilistic weighted fusion.
+     *
+     * They are not stacked on top of each other.
+     */
+    if (
+        options_.use_stability_map_fusion
+    ) {
+        const MapFusionResult fusion =
+            map_.insertStabilityAware(
+                world_cloud,
+                options_.stability_map_fusion
+            );
+
+        result.mean_map_fusion_weight =
+            fusion.mean_geometry_weight;
+
+        result.map_fusion_matched_points =
+            fusion.matched_points;
+
+        result.map_update_accepted_points =
+            world_cloud.size();
+
+        result.map_update_rejected_points =
+            0;
+    } else {
+        const StabilityMapUpdateResult
+            map_update =
+                map_.filterMapUpdateCloud(
+                    world_cloud,
+                    options_
+                        .lidar_measurement
+                        .max_plane_distance,
+                    options_
+                        .stability_map_update
+                );
+
+        result.map_update_accepted_points =
+            map_update.accepted_cloud.size();
+
+        result.map_update_rejected_points =
+            map_update.rejected_points;
+
+        map_.insert(
+            map_update.accepted_cloud
+        );
+    }
 
     map_.finalize();
 

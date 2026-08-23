@@ -68,10 +68,16 @@ double effectiveVariance(
                 map_normal_variance
             );
 
+        const double effective_observations =
+            surfel.effective_observations >
+                    0.0
+                ? surfel.effective_observations
+                : static_cast<double>(
+                    surfel.observations
+                );
+
         map_normal_variance /=
-            static_cast<double>(
-                surfel.observations
-            );
+            effective_observations;
     }
 
     double variance =

@@ -36,6 +36,22 @@ struct TightlyCoupledLioOptions {
 
     TemporalStabilityOptions temporal_stability;
 
+    StabilityMapUpdateOptions stability_map_update;
+
+    /*
+     * Alternative to the hard map-update gate.
+     *
+     * false:
+     *     use existing StabilityMapUpdateOptions
+     *
+     * true:
+     *     fuse geometry continuously according to
+     *     temporal stability probabilities.
+     */
+    bool use_stability_map_fusion = false;
+
+    StabilityMapFusionOptions stability_map_fusion;
+
     std::size_t min_correspondences = 100;
 };
 
@@ -61,6 +77,14 @@ struct TightlyCoupledLioResult {
     std::size_t map_voxels = 0;
 
     std::size_t stability_evidence_voxels = 0;
+
+    std::size_t map_update_accepted_points = 0;
+
+    std::size_t map_update_rejected_points = 0;
+
+    double mean_map_fusion_weight = 1.0;
+
+    std::size_t map_fusion_matched_points = 0;
 };
 
 class TightlyCoupledLioOdometry {
