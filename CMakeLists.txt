@@ -364,6 +364,7 @@ target_sources(
     our_lio_core
     PRIVATE
         src/stability/temporal_stability.cpp
+    src/stability/map_persistence.cpp
 )
 
 add_executable(
@@ -509,4 +510,21 @@ target_link_libraries(
     dynamic_motion_ablation_benchmark
     PRIVATE
         our_lio_core
+)
+
+
+add_executable(
+    map_persistence_test
+    tests/map_persistence_test.cpp
+)
+
+target_link_libraries(
+    map_persistence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME map_persistence_test
+    COMMAND map_persistence_test
 )
