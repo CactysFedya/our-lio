@@ -1,5 +1,8 @@
 #include "our_lio/estimation/point_to_plane_measurement.hpp"
 
+#include <Eigen/Eigenvalues>
+
+#include <algorithm>
 #include <cmath>
 
 namespace our_lio {
@@ -47,15 +50,16 @@ PointToPlaneMeasurement::linearize(
 ) {
     PointToPlaneLinearization result;
 
-    const double variance =
+    const double sensor_variance =
         options.measurement_std *
         options.measurement_std;
 
-    if (variance <= 0.0) {
+    if (sensor_variance <= 0.0) {
         return result;
     }
 
     double residual_sum = 0.0;
+    double std_sum = 0.0;
 
     for (const auto& point : scan) {
         const Vec3 rotated =
@@ -85,6 +89,15 @@ PointToPlaneMeasurement::linearize(
                 surfel->mean
             );
 
+        /*
+         * Right perturbation:
+         *
+         * R' = R Exp(dtheta)
+         *
+         * r =
+         * n^T(Rp + t - mu)
+         */
+
         Eigen::Matrix<double, 1, 15>
             jacobian =
                 Eigen::Matrix<double, 1, 15>::Zero();
@@ -95,13 +108,80 @@ PointToPlaneMeasurement::linearize(
         ) =
             -normal.transpose() *
             pose.rotation *
-            skew(point.position);
+            skew(
+                point.position
+            );
 
         jacobian.block<1, 3>(
             0,
             3
         ) =
             normal.transpose();
+
+        /*
+         * ------------------------------------------------
+         * Geometry-aware measurement variance
+         * ------------------------------------------------
+         *
+         * Surfel covariance describes the spatial
+         * dispersion of samples in the voxel.
+         *
+         * Along the surface normal:
+         *
+         * sigma_map^2 = n^T Sigma_map n
+         *
+         * Because registration uses the surfel mean,
+         * uncertainty of that mean decreases with the
+         * number of observations.
+         *
+         * V3 compatibility:
+         *
+         * map_covariance_scale == 0
+         *
+         * gives exactly the old constant-variance
+         * measurement model.
+         */
+
+        double map_normal_variance = 0.0;
+
+        if (
+            options.map_covariance_scale > 0.0 &&
+            surfel->observations > 0
+        ) {
+            map_normal_variance =
+                normal.dot(
+                    surfel->covariance *
+                    normal
+                );
+
+            map_normal_variance =
+                std::max(
+                    0.0,
+                    map_normal_variance
+                );
+
+            map_normal_variance /=
+                static_cast<double>(
+                    surfel->observations
+                );
+        }
+
+        double effective_variance =
+            sensor_variance +
+            options.map_covariance_scale *
+                map_normal_variance;
+
+        effective_variance =
+            std::clamp(
+                effective_variance,
+                options.min_variance,
+                options.max_variance
+            );
+
+        const double effective_std =
+            std::sqrt(
+                effective_variance
+            );
 
         const double robust_weight =
             huberWeight(
@@ -111,7 +191,7 @@ PointToPlaneMeasurement::linearize(
 
         const double information_weight =
             robust_weight /
-            variance;
+            effective_variance;
 
         result.normal_matrix.noalias() +=
             information_weight *
@@ -126,16 +206,102 @@ PointToPlaneMeasurement::linearize(
         residual_sum +=
             std::abs(residual);
 
+        std_sum +=
+            effective_std;
+
         ++result.correspondences;
     }
 
-    if (result.correspondences > 0) {
-        result.mean_absolute_residual =
-            residual_sum /
-            static_cast<double>(
-                result.correspondences
-            );
+    if (result.correspondences == 0) {
+        return result;
     }
+
+    result.mean_absolute_residual =
+        residual_sum /
+        static_cast<double>(
+            result.correspondences
+        );
+
+    result.mean_effective_std =
+        std_sum /
+        static_cast<double>(
+            result.correspondences
+        );
+
+    /*
+     * ------------------------------------------------
+     * Pose observability diagnostics
+     * ------------------------------------------------
+     *
+     * LiDAR measurement directly observes the first
+     * six error-state dimensions:
+     *
+     * [dtheta, dp]
+     */
+
+    result.pose_information =
+        result.normal_matrix.block<6, 6>(
+            0,
+            0
+        );
+
+    Eigen::SelfAdjointEigenSolver<Mat6>
+        eigen_solver(
+            result.pose_information
+        );
+
+    if (
+        eigen_solver.info() !=
+        Eigen::Success
+    ) {
+        result.degenerate = true;
+        return result;
+    }
+
+    result.pose_information_eigenvalues =
+        eigen_solver.eigenvalues();
+
+    const double maximum_eigenvalue =
+        std::max(
+            0.0,
+            result.pose_information_eigenvalues.maxCoeff()
+        );
+
+    if (maximum_eigenvalue <= 0.0) {
+        result.degenerate = true;
+        return result;
+    }
+
+    const double threshold =
+        maximum_eigenvalue *
+        options.degeneracy_relative_threshold;
+
+    for (
+        Eigen::Index i = 0;
+        i <
+        result.pose_information_eigenvalues.size();
+        ++i
+    ) {
+        if (
+            result.pose_information_eigenvalues(i) >
+            threshold
+        ) {
+            ++result.observable_directions;
+        }
+    }
+
+    const double minimum_eigenvalue =
+        std::max(
+            0.0,
+            result.pose_information_eigenvalues.minCoeff()
+        );
+
+    result.information_condition_ratio =
+        minimum_eigenvalue /
+        maximum_eigenvalue;
+
+    result.degenerate =
+        result.observable_directions < 6;
 
     return result;
 }

@@ -279,3 +279,35 @@ add_test(
     NAME tightly_coupled_lio_sequence_test
     COMMAND tightly_coupled_lio_sequence_test
 )
+
+add_executable(
+    geometry_observability_test
+    tests/geometry_observability_test.cpp
+)
+
+target_link_libraries(
+    geometry_observability_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME geometry_observability_test
+    COMMAND geometry_observability_test
+)
+
+add_executable(
+    geometry_uncertainty_test
+    tests/geometry_uncertainty_test.cpp
+)
+
+target_link_libraries(
+    geometry_uncertainty_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME geometry_uncertainty_test
+    COMMAND geometry_uncertainty_test
+)
