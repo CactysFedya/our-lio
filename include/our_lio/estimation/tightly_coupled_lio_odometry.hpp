@@ -36,6 +36,12 @@ struct TightlyCoupledLioOptions {
 
     TemporalStabilityOptions temporal_stability;
 
+    /*
+     * Slow-timescale confidence policy for
+     * persistent map geometry.
+     */
+    MapPersistenceOptions map_persistence;
+
     StabilityMapUpdateOptions stability_map_update;
 
     /*

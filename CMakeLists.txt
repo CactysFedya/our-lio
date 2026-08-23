@@ -528,3 +528,19 @@ add_test(
     NAME map_persistence_test
     COMMAND map_persistence_test
 )
+
+add_executable(
+    map_persistence_integration_test
+    tests/map_persistence_integration_test.cpp
+)
+
+target_link_libraries(
+    map_persistence_integration_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME map_persistence_integration_test
+    COMMAND map_persistence_integration_test
+)

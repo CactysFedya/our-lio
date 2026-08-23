@@ -422,6 +422,16 @@ void VoxelMap::finalize() {
         surfel.stability_updates =
             voxel.stability_updates;
 
+        /*
+         * Preserve the slow-timescale map state when
+         * rebuilding the exposed surfel snapshot.
+         */
+        surfel.map_persistence_trust =
+            voxel.map_persistence_trust;
+
+        surfel.map_persistence_updates =
+            voxel.map_persistence_updates;
+
         voxel.surfel =
             surfel;
     }
@@ -666,7 +676,8 @@ VoxelMap::findSurfel(
 void VoxelMap::applyStabilityEvidence(
     const SurfelEvidenceAccumulator& evidence,
     const std::uint64_t scan_id,
-    const TemporalStabilityOptions& options
+    const TemporalStabilityOptions& options,
+    const MapPersistenceOptions& persistence_options
 ) {
     for (
         const auto& [
@@ -742,6 +753,28 @@ void VoxelMap::applyStabilityEvidence(
 
         ++voxel.stability_updates;
 
+        /*
+         * Slow-timescale map persistence.
+         *
+         * Fast HMM posterior S(k) has already been
+         * calculated above. Update long-term map trust
+         * exactly once for the same physical scan.
+         */
+        MapPersistenceState persistence(
+            persistence_options
+        );
+
+        persistence.reset(
+            voxel.map_persistence_trust
+        );
+
+        voxel.map_persistence_trust =
+            persistence.update(
+                voxel.stability
+            );
+
+        ++voxel.map_persistence_updates;
+
         voxel.has_stability_scan =
             true;
 
@@ -756,6 +789,12 @@ void VoxelMap::applyStabilityEvidence(
 
         voxel.surfel.stability_updates =
             voxel.stability_updates;
+
+        voxel.surfel.map_persistence_trust =
+            voxel.map_persistence_trust;
+
+        voxel.surfel.map_persistence_updates =
+            voxel.map_persistence_updates;
     }
 }
 

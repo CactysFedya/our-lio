@@ -2,6 +2,7 @@
 
 #include "our_lio/common/types.hpp"
 #include "our_lio/stability/temporal_stability.hpp"
+#include "our_lio/stability/map_persistence.hpp"
 
 #include <Eigen/Eigenvalues>
 
@@ -59,6 +60,15 @@ struct Surfel {
     StabilityProbabilities stability;
 
     std::size_t stability_updates = 0;
+
+    /*
+     * Slow-timescale confidence that this
+     * map element belongs to persistent
+     * geometry.
+     */
+    double map_persistence_trust = 1.0;
+
+    std::size_t map_persistence_updates = 0;
 };
 
 struct SurfelMatch {
@@ -282,7 +292,8 @@ public:
     void applyStabilityEvidence(
         const SurfelEvidenceAccumulator& evidence,
         std::uint64_t scan_id,
-        const TemporalStabilityOptions& options = {}
+        const TemporalStabilityOptions& options = {},
+        const MapPersistenceOptions& persistence_options = {}
     );
 
     /*
@@ -334,6 +345,15 @@ private:
         StabilityProbabilities stability;
 
         std::size_t stability_updates = 0;
+
+        /*
+         * Slow-timescale confidence that this
+         * map element belongs to persistent
+         * geometry.
+         */
+        double map_persistence_trust = 1.0;
+
+        std::size_t map_persistence_updates = 0;
 
         bool has_stability_scan = false;
 

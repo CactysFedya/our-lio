@@ -248,7 +248,8 @@ TightlyCoupledLioOdometry::process(
         map_.applyStabilityEvidence(
             evidence,
             next_stability_scan_id_,
-            options_.temporal_stability
+            options_.temporal_stability,
+            options_.map_persistence
         );
 
         ++next_stability_scan_id_;
