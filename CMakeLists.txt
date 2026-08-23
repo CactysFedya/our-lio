@@ -544,3 +544,25 @@ add_test(
     NAME map_persistence_integration_test
     COMMAND map_persistence_integration_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/map/geometry_candidate.cpp
+)
+
+add_executable(
+    geometry_candidate_test
+    tests/geometry_candidate_test.cpp
+)
+
+target_link_libraries(
+    geometry_candidate_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME geometry_candidate_test
+    COMMAND geometry_candidate_test
+)
