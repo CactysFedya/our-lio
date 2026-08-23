@@ -36,7 +36,101 @@ double huberWeight(
         return 1.0;
     }
 
-    return delta / absolute;
+    return
+        delta /
+        absolute;
+}
+
+double effectiveVariance(
+    const Surfel& surfel,
+    const PointToPlaneMeasurementOptions& options
+) {
+    const double sensor_variance =
+        options.measurement_std *
+        options.measurement_std;
+
+    double map_normal_variance =
+        0.0;
+
+    if (
+        options.map_covariance_scale > 0.0 &&
+        surfel.observations > 0
+    ) {
+        map_normal_variance =
+            surfel.normal.dot(
+                surfel.covariance *
+                surfel.normal
+            );
+
+        map_normal_variance =
+            std::max(
+                0.0,
+                map_normal_variance
+            );
+
+        map_normal_variance /=
+            static_cast<double>(
+                surfel.observations
+            );
+    }
+
+    double variance =
+        sensor_variance +
+        options.map_covariance_scale *
+            map_normal_variance;
+
+    return std::clamp(
+        variance,
+        options.min_variance,
+        options.max_variance
+    );
+}
+
+double stabilityWeight(
+    const Surfel& surfel,
+    const PointToPlaneMeasurementOptions& options
+) {
+    if (
+        !options.use_stability_weighting ||
+        surfel.stability_updates <
+            options.stability_warmup_updates
+    ) {
+        return 1.0;
+    }
+
+    const double transient_scale =
+        std::clamp(
+            options.transient_information_scale,
+            0.0,
+            1.0
+        );
+
+    const double dynamic_scale =
+        std::clamp(
+            options.dynamic_information_scale,
+            0.0,
+            1.0
+        );
+
+    const double minimum_weight =
+        std::clamp(
+            options.minimum_stability_weight,
+            0.0,
+            1.0
+        );
+
+    const double weight =
+        surfel.stability.persistent +
+        transient_scale *
+            surfel.stability.transient +
+        dynamic_scale *
+            surfel.stability.dynamic;
+
+    return std::clamp(
+        weight,
+        minimum_weight,
+        1.0
+    );
 }
 
 }  // namespace
@@ -59,7 +153,10 @@ PointToPlaneMeasurement::linearize(
     }
 
     double residual_sum = 0.0;
+
     double std_sum = 0.0;
+
+    double stability_weight_sum = 0.0;
 
     for (const auto& point : scan) {
         const Vec3 rotated =
@@ -70,33 +167,27 @@ PointToPlaneMeasurement::linearize(
             rotated +
             pose.translation;
 
-        const auto surfel =
-            map.findBestSurfel(
+        const auto match =
+            map.findBestSurfelMatch(
                 point_world,
                 options.max_plane_distance
             );
 
-        if (!surfel.has_value()) {
+        if (!match.has_value()) {
             continue;
         }
 
+        const Surfel& surfel =
+            match->surfel;
+
         const Vec3& normal =
-            surfel->normal;
+            surfel.normal;
 
         const double residual =
             normal.dot(
                 point_world -
-                surfel->mean
+                surfel.mean
             );
-
-        /*
-         * Right perturbation:
-         *
-         * R' = R Exp(dtheta)
-         *
-         * r =
-         * n^T(Rp + t - mu)
-         */
 
         Eigen::Matrix<double, 1, 15>
             jacobian =
@@ -118,64 +209,10 @@ PointToPlaneMeasurement::linearize(
         ) =
             normal.transpose();
 
-        /*
-         * ------------------------------------------------
-         * Geometry-aware measurement variance
-         * ------------------------------------------------
-         *
-         * Surfel covariance describes the spatial
-         * dispersion of samples in the voxel.
-         *
-         * Along the surface normal:
-         *
-         * sigma_map^2 = n^T Sigma_map n
-         *
-         * Because registration uses the surfel mean,
-         * uncertainty of that mean decreases with the
-         * number of observations.
-         *
-         * V3 compatibility:
-         *
-         * map_covariance_scale == 0
-         *
-         * gives exactly the old constant-variance
-         * measurement model.
-         */
-
-        double map_normal_variance = 0.0;
-
-        if (
-            options.map_covariance_scale > 0.0 &&
-            surfel->observations > 0
-        ) {
-            map_normal_variance =
-                normal.dot(
-                    surfel->covariance *
-                    normal
-                );
-
-            map_normal_variance =
-                std::max(
-                    0.0,
-                    map_normal_variance
-                );
-
-            map_normal_variance /=
-                static_cast<double>(
-                    surfel->observations
-                );
-        }
-
-        double effective_variance =
-            sensor_variance +
-            options.map_covariance_scale *
-                map_normal_variance;
-
-        effective_variance =
-            std::clamp(
-                effective_variance,
-                options.min_variance,
-                options.max_variance
+        const double effective_variance =
+            effectiveVariance(
+                surfel,
+                options
             );
 
         const double effective_std =
@@ -189,8 +226,19 @@ PointToPlaneMeasurement::linearize(
                 options.huber_delta
             );
 
+        /*
+         * Stability prior comes from map state
+         * BEFORE this scan is processed.
+         */
+        const double stability_weight =
+            stabilityWeight(
+                surfel,
+                options
+            );
+
         const double information_weight =
-            robust_weight /
+            robust_weight *
+            stability_weight /
             effective_variance;
 
         result.normal_matrix.noalias() +=
@@ -204,10 +252,15 @@ PointToPlaneMeasurement::linearize(
             residual;
 
         residual_sum +=
-            std::abs(residual);
+            std::abs(
+                residual
+            );
 
         std_sum +=
             effective_std;
+
+        stability_weight_sum +=
+            stability_weight;
 
         ++result.correspondences;
     }
@@ -216,28 +269,22 @@ PointToPlaneMeasurement::linearize(
         return result;
     }
 
-    result.mean_absolute_residual =
-        residual_sum /
+    const double correspondence_count =
         static_cast<double>(
             result.correspondences
         );
+
+    result.mean_absolute_residual =
+        residual_sum /
+        correspondence_count;
 
     result.mean_effective_std =
         std_sum /
-        static_cast<double>(
-            result.correspondences
-        );
+        correspondence_count;
 
-    /*
-     * ------------------------------------------------
-     * Pose observability diagnostics
-     * ------------------------------------------------
-     *
-     * LiDAR measurement directly observes the first
-     * six error-state dimensions:
-     *
-     * [dtheta, dp]
-     */
+    result.mean_stability_weight =
+        stability_weight_sum /
+        correspondence_count;
 
     result.pose_information =
         result.normal_matrix.block<6, 6>(
@@ -255,6 +302,7 @@ PointToPlaneMeasurement::linearize(
         Eigen::Success
     ) {
         result.degenerate = true;
+
         return result;
     }
 
@@ -267,11 +315,14 @@ PointToPlaneMeasurement::linearize(
     const double maximum_eigenvalue =
         std::max(
             0.0,
-            result.pose_information_eigenvalues.maxCoeff()
+            result
+                .pose_information_eigenvalues
+                .maxCoeff()
         );
 
     if (maximum_eigenvalue <= 0.0) {
         result.degenerate = true;
+
         return result;
     }
 
@@ -295,16 +346,20 @@ PointToPlaneMeasurement::linearize(
                 direction =
                     pose_information_eigenvectors.col(i);
 
-            result.pose_observability_projector.noalias() +=
-                direction *
-                direction.transpose();
+            result
+                .pose_observability_projector
+                .noalias() +=
+                    direction *
+                    direction.transpose();
         }
     }
 
     const double minimum_eigenvalue =
         std::max(
             0.0,
-            result.pose_information_eigenvalues.minCoeff()
+            result
+                .pose_information_eigenvalues
+                .minCoeff()
         );
 
     result.information_condition_ratio =
@@ -312,23 +367,8 @@ PointToPlaneMeasurement::linearize(
         maximum_eigenvalue;
 
     result.degenerate =
-        result.observable_directions < 6;
-
-    /*
-     * ------------------------------------------------
-     * Optional degeneracy protection
-     * ------------------------------------------------
-     *
-     * LiDAR directly observes only pose error:
-     *
-     * [dtheta, dp].
-     *
-     * Remove information along weak/unobservable
-     * directions before it reaches the ESKF.
-     *
-     * The IMU prior remains untouched and therefore
-     * continues propagating those directions.
-     */
+        result.observable_directions <
+        6;
 
     if (
         options.project_degenerate_directions &&
@@ -358,6 +398,75 @@ PointToPlaneMeasurement::linearize(
     }
 
     return result;
+}
+
+SurfelEvidenceAccumulator
+PointToPlaneMeasurement::collectStabilityEvidence(
+    const PointCloud& scan,
+    const VoxelMap& map,
+    const Pose& corrected_pose,
+    const PointToPlaneMeasurementOptions& options
+) {
+    SurfelEvidenceAccumulator evidence;
+
+    const double sensor_variance =
+        options.measurement_std *
+        options.measurement_std;
+
+    if (sensor_variance <= 0.0) {
+        return evidence;
+    }
+
+    for (const auto& point : scan) {
+        const Vec3 point_world =
+            corrected_pose.rotation *
+            point.position +
+            corrected_pose.translation;
+
+        const auto match =
+            map.findBestSurfelMatch(
+                point_world,
+                options.max_plane_distance
+            );
+
+        if (!match.has_value()) {
+            continue;
+        }
+
+        const Surfel& surfel =
+            match->surfel;
+
+        const double residual =
+            surfel.normal.dot(
+                point_world -
+                surfel.mean
+            );
+
+        const double variance =
+            effectiveVariance(
+                surfel,
+                options
+            );
+
+        const double effective_std =
+            std::sqrt(
+                variance
+            );
+
+        /*
+         * No Huber weight and no stability weight here.
+         *
+         * This is raw post-fit geometric evidence for
+         * the temporal model.
+         */
+        evidence.add(
+            match->key,
+            residual,
+            effective_std
+        );
+    }
+
+    return evidence;
 }
 
 }  // namespace our_lio

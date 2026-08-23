@@ -52,6 +52,9 @@ TightlyCoupledLioOdometry::initialize(
     covariance_ =
         options_.initial_covariance;
 
+    next_stability_scan_id_ =
+        1;
+
     const PointCloud world_cloud =
         transformCloud(
             reference_cloud,
@@ -212,7 +215,48 @@ TightlyCoupledLioOdometry::process(
 
     /*
      * ------------------------------------------------
-     * 7. Update local map
+     * 7. POST-FIT temporal evidence
+     * ------------------------------------------------
+     *
+     * Critical causal ordering:
+     *
+     * stability(k-1)
+     *      -> LiDAR information for scan k
+     *      -> ESKF correction
+     *      -> post-fit residual
+     *      -> stability(k)
+     *
+     * Therefore prediction error itself is not
+     * immediately interpreted as dynamics.
+     */
+
+    if (
+        options_.update_temporal_stability
+    ) {
+        const SurfelEvidenceAccumulator evidence =
+            PointToPlaneMeasurement::
+                collectStabilityEvidence(
+                    result.deskew.cloud,
+                    map_,
+                    state_.pose,
+                    options_.lidar_measurement
+                );
+
+        result.stability_evidence_voxels =
+            evidence.size();
+
+        map_.applyStabilityEvidence(
+            evidence,
+            next_stability_scan_id_,
+            options_.temporal_stability
+        );
+
+        ++next_stability_scan_id_;
+    }
+
+    /*
+     * ------------------------------------------------
+     * 8. Update local geometry map
      * ------------------------------------------------
      */
 

@@ -397,3 +397,19 @@ add_test(
     NAME surfel_stability_integration_test
     COMMAND surfel_stability_integration_test
 )
+
+add_executable(
+    stability_aware_measurement_test
+    tests/stability_aware_measurement_test.cpp
+)
+
+target_link_libraries(
+    stability_aware_measurement_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME stability_aware_measurement_test
+    COMMAND stability_aware_measurement_test
+)

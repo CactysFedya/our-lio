@@ -15,41 +15,48 @@ struct PointToPlaneMeasurementOptions {
 
     double huber_delta = 0.10;
 
-    /*
-     * Base LiDAR point-to-plane standard deviation.
-     *
-     * V3 behavior:
-     * every correspondence uses this constant value.
-     */
     double measurement_std = 0.02;
 
-    /*
-     * Geometry-aware map uncertainty.
-     *
-     * IMPORTANT:
-     * default = 0.0 preserves the frozen V3 behavior.
-     *
-     * V3.1 will explicitly enable this.
-     */
     double map_covariance_scale = 0.0;
 
     double min_variance = 1e-8;
 
     double max_variance = 1.0;
 
-    /*
-     * Relative threshold used only for observability
-     * diagnostics.
-     */
     double degeneracy_relative_threshold = 1e-5;
 
-    /*
-     * Default false preserves V3/V3.1 behavior.
-     *
-     * When enabled, LiDAR information in
-     * unobservable pose directions is projected out.
-     */
     bool project_degenerate_directions = false;
+
+    /*
+     * ------------------------------------------------
+     * Temporal stability prior
+     * ------------------------------------------------
+     *
+     * Disabled by default so V3/V3.1/V3.2 numerical
+     * baselines remain unchanged.
+     */
+    bool use_stability_weighting = false;
+
+    /*
+     * New surfels start with an uninformative
+     * 1/3,1/3,1/3 distribution.
+     *
+     * During warm-up they therefore receive neutral
+     * information weight = 1.
+     */
+    std::size_t stability_warmup_updates = 3;
+
+    /*
+     * Relative information carried by each latent
+     * state.
+     *
+     * Persistent = 1 implicitly.
+     */
+    double transient_information_scale = 0.35;
+
+    double dynamic_information_scale = 0.02;
+
+    double minimum_stability_weight = 0.02;
 };
 
 struct PointToPlaneLinearization {
@@ -63,10 +70,14 @@ struct PointToPlaneLinearization {
 
     double mean_absolute_residual = 0.0;
 
-    /*
-     * Geometry-aware diagnostics.
-     */
     double mean_effective_std = 0.0;
+
+    /*
+     * Diagnostic only.
+     *
+     * 1.0 means stability had no attenuation.
+     */
+    double mean_stability_weight = 0.0;
 
     Mat6 pose_information =
         Mat6::Zero();
@@ -75,14 +86,6 @@ struct PointToPlaneLinearization {
         pose_information_eigenvalues =
             Eigen::Matrix<double, 6, 1>::Zero();
 
-    /*
-     * Projector onto observable pose directions.
-     *
-     * Pose error order:
-     *
-     * [dtheta_x dtheta_y dtheta_z
-     *  dp_x     dp_y     dp_z]
-     */
     Mat6 pose_observability_projector =
         Mat6::Zero();
 
@@ -100,6 +103,21 @@ public:
         const PointCloud& scan,
         const VoxelMap& map,
         const Pose& pose,
+        const PointToPlaneMeasurementOptions& options = {}
+    );
+
+    /*
+     * Collect post-fit evidence only.
+     *
+     * This function never modifies the map and never
+     * changes the ESKF state.
+     */
+    [[nodiscard]]
+    static SurfelEvidenceAccumulator
+    collectStabilityEvidence(
+        const PointCloud& scan,
+        const VoxelMap& map,
+        const Pose& corrected_pose,
         const PointToPlaneMeasurementOptions& options = {}
     );
 };

@@ -23,6 +23,19 @@ struct TightlyCoupledLioOptions {
 
     PointToPlaneMeasurementOptions lidar_measurement;
 
+    /*
+     * Evidence update is independent from weighting.
+     *
+     * This allows:
+     *
+     * false/false -> frozen V3.2 baseline
+     * true/false  -> observe stability only
+     * true/true   -> stability-aware LIO
+     */
+    bool update_temporal_stability = false;
+
+    TemporalStabilityOptions temporal_stability;
+
     std::size_t min_correspondences = 100;
 };
 
@@ -46,6 +59,8 @@ struct TightlyCoupledLioResult {
         Mat15::Zero();
 
     std::size_t map_voxels = 0;
+
+    std::size_t stability_evidence_voxels = 0;
 };
 
 class TightlyCoupledLioOdometry {
@@ -92,6 +107,8 @@ private:
     ImuState state_;
 
     Mat15 covariance_;
+
+    std::uint64_t next_stability_scan_id_ = 1;
 
     bool initialized_ = false;
 };
