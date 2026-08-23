@@ -343,3 +343,19 @@ add_test(
     NAME degeneracy_protection_test
     COMMAND degeneracy_protection_test
 )
+
+add_executable(
+    protected_corridor_lio_sequence_test
+    tests/protected_corridor_lio_sequence_test.cpp
+)
+
+target_link_libraries(
+    protected_corridor_lio_sequence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME protected_corridor_lio_sequence_test
+    COMMAND protected_corridor_lio_sequence_test
+)
