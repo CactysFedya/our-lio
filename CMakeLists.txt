@@ -54,3 +54,57 @@ add_test(
     NAME registration_test
     COMMAND registration_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/imu/imu_propagator.cpp
+)
+
+add_executable(
+    imu_propagation_test
+    tests/imu_propagation_test.cpp
+)
+
+target_link_libraries(
+    imu_propagation_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME imu_propagation_test
+    COMMAND imu_propagation_test
+)
+
+add_executable(
+    imu_rotation_test
+    tests/imu_rotation_test.cpp
+)
+
+target_link_libraries(
+    imu_rotation_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME imu_rotation_test
+    COMMAND imu_rotation_test
+)
+
+add_executable(
+    imu_acceleration_test
+    tests/imu_acceleration_test.cpp
+)
+
+target_link_libraries(
+    imu_acceleration_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME imu_acceleration_test
+    COMMAND imu_acceleration_test
+)
