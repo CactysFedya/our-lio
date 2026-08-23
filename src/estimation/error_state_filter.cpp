@@ -1,0 +1,330 @@
+#include "our_lio/estimation/error_state_filter.hpp"
+
+#include <Eigen/Cholesky>
+#include <Eigen/Geometry>
+
+#include <algorithm>
+#include <cmath>
+
+namespace our_lio {
+
+namespace {
+
+Mat3 skew(const Vec3& v) {
+    Mat3 result;
+
+    result <<
+        0.0,   -v.z(),  v.y(),
+        v.z(),  0.0,   -v.x(),
+       -v.y(),  v.x(),  0.0;
+
+    return result;
+}
+
+Mat3 expSO3(const Vec3& omega) {
+    const double angle =
+        omega.norm();
+
+    if (angle < 1e-12) {
+        return
+            Mat3::Identity() +
+            skew(omega);
+    }
+
+    return Eigen::AngleAxisd(
+        angle,
+        omega / angle
+    ).toRotationMatrix();
+}
+
+Vec3 logSO3(const Mat3& rotation) {
+    Eigen::AngleAxisd aa(
+        rotation
+    );
+
+    const double angle =
+        aa.angle();
+
+    if (
+        !std::isfinite(angle) ||
+        angle < 1e-12
+    ) {
+        return Vec3::Zero();
+    }
+
+    return
+        aa.axis() *
+        angle;
+}
+
+}  // namespace
+
+ErrorStateFilter::ErrorStateFilter(
+    const ImuState& initial_state,
+    const Mat15& initial_covariance,
+    EskfNoise noise
+)
+    : state_(initial_state),
+      covariance_(initial_covariance),
+      noise_(noise) {}
+
+void ErrorStateFilter::predict(
+    const ImuSample& previous,
+    const ImuSample& current
+) {
+    if (
+        current.timestamp_ns <=
+        previous.timestamp_ns
+    ) {
+        return;
+    }
+
+    const double dt =
+        static_cast<double>(
+            current.timestamp_ns -
+            previous.timestamp_ns
+        ) *
+        1e-9;
+
+    /*
+     * State used for linearization before nominal
+     * propagation.
+     */
+    const ImuState linearization_state =
+        state_;
+
+    const Vec3 omega =
+        0.5 *
+        (
+            previous.angular_velocity_rps +
+            current.angular_velocity_rps
+        ) -
+        linearization_state.gyro_bias;
+
+    const Vec3 acceleration =
+        0.5 *
+        (
+            previous.acceleration_mps2 +
+            current.acceleration_mps2
+        ) -
+        linearization_state.accel_bias;
+
+    const Mat3 rotation =
+        linearization_state.pose.rotation;
+
+    /*
+     * Nominal-state propagation.
+     */
+    state_ =
+        ImuPropagator::propagate(
+            state_,
+            previous,
+            current
+        );
+
+    /*
+     * Continuous error-state dynamics:
+     *
+     * dtheta_dot =
+     *   -[omega]x dtheta - dbg
+     *
+     * dp_dot = dv
+     *
+     * dv_dot =
+     *   -R[a]x dtheta - R dba
+     */
+    Mat15 F =
+        Mat15::Zero();
+
+    F.block<3, 3>(0, 0) =
+        -skew(omega);
+
+    F.block<3, 3>(0, 9) =
+        -Mat3::Identity();
+
+    F.block<3, 3>(3, 6) =
+        Mat3::Identity();
+
+    F.block<3, 3>(6, 0) =
+        -rotation *
+        skew(acceleration);
+
+    F.block<3, 3>(6, 12) =
+        -rotation;
+
+    const Mat15 Phi =
+        Mat15::Identity() +
+        F * dt;
+
+    /*
+     * Noise covariance.
+     *
+     * Error-state order:
+     * theta, position, velocity, bg, ba.
+     */
+    Mat15 Q =
+        Mat15::Zero();
+
+    const double gyro_var =
+        noise_.gyro_noise_density *
+        noise_.gyro_noise_density;
+
+    const double accel_var =
+        noise_.accel_noise_density *
+        noise_.accel_noise_density;
+
+    const double gyro_bias_var =
+        noise_.gyro_bias_random_walk *
+        noise_.gyro_bias_random_walk;
+
+    const double accel_bias_var =
+        noise_.accel_bias_random_walk *
+        noise_.accel_bias_random_walk;
+
+    Q.block<3, 3>(0, 0) =
+        Mat3::Identity() *
+        gyro_var *
+        dt;
+
+    Q.block<3, 3>(6, 6) =
+        rotation *
+        (
+            Mat3::Identity() *
+            accel_var
+        ) *
+        rotation.transpose() *
+        dt;
+
+    Q.block<3, 3>(9, 9) =
+        Mat3::Identity() *
+        gyro_bias_var *
+        dt;
+
+    Q.block<3, 3>(12, 12) =
+        Mat3::Identity() *
+        accel_bias_var *
+        dt;
+
+    covariance_ =
+        Phi *
+        covariance_ *
+        Phi.transpose() +
+        Q;
+
+    covariance_ =
+        0.5 *
+        (
+            covariance_ +
+            covariance_.transpose()
+        );
+}
+
+void ErrorStateFilter::correctPose(
+    const Pose& measured_pose,
+    const Mat6& measurement_covariance
+) {
+    /*
+     * Pose innovation.
+     *
+     * Rotation error uses right perturbation:
+     *
+     * R_measured ≈
+     * R_nominal Exp(dtheta)
+     */
+    Eigen::Matrix<double, 6, 1>
+        innovation;
+
+    innovation.head<3>() =
+        logSO3(
+            state_.pose.rotation.transpose() *
+            measured_pose.rotation
+        );
+
+    innovation.tail<3>() =
+        measured_pose.translation -
+        state_.pose.translation;
+
+    Mat6x15 H =
+        Mat6x15::Zero();
+
+    H.block<3, 3>(0, 0) =
+        Mat3::Identity();
+
+    H.block<3, 3>(3, 3) =
+        Mat3::Identity();
+
+    const Mat6 S =
+        H *
+        covariance_ *
+        H.transpose() +
+        measurement_covariance;
+
+    const Mat15x6 K =
+        covariance_ *
+        H.transpose() *
+        S.ldlt().solve(
+            Mat6::Identity()
+        );
+
+    const Vec15 delta =
+        K *
+        innovation;
+
+    /*
+     * Inject error-state correction into nominal
+     * state.
+     */
+    state_.pose.rotation =
+        state_.pose.rotation *
+        expSO3(
+            delta.segment<3>(0)
+        );
+
+    state_.pose.translation +=
+        delta.segment<3>(3);
+
+    state_.velocity +=
+        delta.segment<3>(6);
+
+    state_.gyro_bias +=
+        delta.segment<3>(9);
+
+    state_.accel_bias +=
+        delta.segment<3>(12);
+
+    /*
+     * Joseph covariance update.
+     */
+    const Mat15 I =
+        Mat15::Identity();
+
+    const Mat15 KH =
+        K * H;
+
+    covariance_ =
+        (I - KH) *
+        covariance_ *
+        (I - KH).transpose() +
+        K *
+        measurement_covariance *
+        K.transpose();
+
+    covariance_ =
+        0.5 *
+        (
+            covariance_ +
+            covariance_.transpose()
+        );
+}
+
+const ImuState&
+ErrorStateFilter::state() const noexcept {
+    return state_;
+}
+
+const Mat15&
+ErrorStateFilter::covariance() const noexcept {
+    return covariance_;
+}
+
+}  // namespace our_lio
