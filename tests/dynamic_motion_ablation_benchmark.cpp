@@ -766,6 +766,7 @@ enum class AblationMode {
     CandidateProbation,
     ZeroFloorHystereticFusion,
     IdentityConsistentFusion,
+    DestinationTrustFusion,
     Count
 };
 
@@ -788,7 +789,8 @@ constexpr std::array<
     "H hysteretic dual-timescale fusion",
     "I hysteretic + candidate probation",
     "J hysteretic zero fusion floor",
-    "K zero-floor identity-consistent fusion"
+    "K zero-floor identity-consistent fusion",
+    "L zero-floor destination-trust fusion"
 };
 
 TightlyCoupledLioOptions
@@ -844,7 +846,9 @@ ablationOptions(
         mode ==
             AblationMode::ZeroFloorHystereticFusion ||
         mode ==
-            AblationMode::IdentityConsistentFusion;
+            AblationMode::IdentityConsistentFusion ||
+        mode ==
+            AblationMode::DestinationTrustFusion;
 
     const bool use_fusion =
         mode ==
@@ -864,7 +868,9 @@ ablationOptions(
         mode ==
             AblationMode::ZeroFloorHystereticFusion ||
         mode ==
-            AblationMode::IdentityConsistentFusion;
+            AblationMode::IdentityConsistentFusion ||
+        mode ==
+            AblationMode::DestinationTrustFusion;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -929,7 +935,9 @@ ablationOptions(
         mode ==
             AblationMode::ZeroFloorHystereticFusion ||
         mode ==
-            AblationMode::IdentityConsistentFusion;
+            AblationMode::IdentityConsistentFusion ||
+        mode ==
+            AblationMode::DestinationTrustFusion;
 
     if (
         split_temporal_association
@@ -968,7 +976,9 @@ ablationOptions(
         mode ==
             AblationMode::ZeroFloorHystereticFusion ||
         mode ==
-            AblationMode::IdentityConsistentFusion;
+            AblationMode::IdentityConsistentFusion ||
+        mode ==
+            AblationMode::DestinationTrustFusion;
 
     if (
         use_fusion &&
@@ -1088,6 +1098,35 @@ ablationOptions(
         options
             .stability_map_fusion
             .fuse_to_matched_surfel_key =
+                true;
+    }
+
+    if (
+        mode ==
+        AblationMode::DestinationTrustFusion
+    ) {
+        /*
+         * L = J + destination trust protection.
+         *
+         * Geometry stays in point_key.
+         *
+         * A neighboring match may not lend its trust
+         * to mutate a destination that has already
+         * lost persistent-map confidence.
+         */
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .minimum_geometry_weight =
+                0.0;
+
+        options
+            .stability_map_fusion
+            .cap_with_destination_persistence_trust =
                 true;
     }
 
@@ -1489,7 +1528,12 @@ int main() {
                         i
                     ) ==
                         AblationMode::
-                            IdentityConsistentFusion
+                            IdentityConsistentFusion ||
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::
+                            DestinationTrustFusion
                 ) {
                     std::cout
                         << "  "

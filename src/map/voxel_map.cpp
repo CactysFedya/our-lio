@@ -392,6 +392,57 @@ VoxelMap::insertStabilityAware(
         }
 
         /*
+         * Destination-aware trust.
+         *
+         * The association surfel decides whether the
+         * observation geometrically corresponds to the
+         * map and supplies the normal fusion weight.
+         *
+         * But if geometry will modify another existing
+         * voxel, that destination's own long-term trust
+         * must also be respected.
+         */
+        if (
+            options
+                .cap_with_destination_persistence_trust
+        ) {
+            const auto destination_it =
+                voxels_.find(
+                    point_key
+                );
+
+            if (
+                destination_it !=
+                    voxels_.end()
+            ) {
+                const Accumulator&
+                    destination =
+                        destination_it->second;
+
+                if (
+                    destination
+                        .map_persistence_updates >=
+                    options.warmup_updates
+                ) {
+                    const double
+                        destination_weight =
+                            std::clamp(
+                                destination
+                                    .map_persistence_trust,
+                                minimum_weight,
+                                1.0
+                            );
+
+                    geometry_weight =
+                        std::min(
+                            geometry_weight,
+                            destination_weight
+                        );
+                }
+            }
+        }
+
+        /*
          * Historical behavior stores geometry in the
          * voxel containing the corrected point.
          *

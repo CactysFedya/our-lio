@@ -236,6 +236,23 @@ struct StabilityMapFusionOptions {
     bool fuse_to_matched_surfel_key = false;
 
     /*
+     * Experimental destination-aware confidence cap.
+     *
+     * Association confidence belongs to match->key,
+     * while geometry remains stored in point_key.
+     *
+     * If point_key already has persistent temporal
+     * state, its own map trust additionally limits
+     * how strongly that geometry may be modified.
+     *
+     * This avoids transferring trust from a nearby
+     * surfel into a different destination voxel.
+     *
+     * Disabled by default.
+     */
+    bool cap_with_destination_persistence_trust = false;
+
+    /*
      * Persistent state has implicit weight 1.
      */
     double transient_geometry_scale = 0.20;
