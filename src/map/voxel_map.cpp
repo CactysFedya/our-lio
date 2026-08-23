@@ -391,9 +391,28 @@ VoxelMap::insertStabilityAware(
             }
         }
 
+        /*
+         * Historical behavior stores geometry in the
+         * voxel containing the corrected point.
+         *
+         * The experimental identity-consistent mode
+         * instead updates the exact surfel identity
+         * that supplied temporal confidence.
+         */
+        VoxelKey fusion_key =
+            point_key;
+
+        if (
+            options.fuse_to_matched_surfel_key &&
+            match.has_value()
+        ) {
+            fusion_key =
+                match->key;
+        }
+
         auto& voxel =
             voxels_[
-                point_key
+                fusion_key
             ];
 
         voxel.sum +=

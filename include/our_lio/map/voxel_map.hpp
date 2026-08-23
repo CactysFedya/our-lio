@@ -219,6 +219,23 @@ struct StabilityMapFusionOptions {
     bool cap_with_map_persistence_trust = false;
 
     /*
+     * Experimental identity-consistent fusion.
+     *
+     * false:
+     *     stability comes from match->key,
+     *     geometry is accumulated into point_key.
+     *
+     * true:
+     *     a matched point is accumulated back into
+     *     the exact surfel identity that supplied its
+     *     stability state and fusion confidence.
+     *
+     * Disabled by default to preserve historical
+     * behavior.
+     */
+    bool fuse_to_matched_surfel_key = false;
+
+    /*
      * Persistent state has implicit weight 1.
      */
     double transient_geometry_scale = 0.20;
