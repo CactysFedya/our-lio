@@ -566,3 +566,27 @@ add_test(
     NAME geometry_candidate_test
     COMMAND geometry_candidate_test
 )
+
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/map/candidate_voxel.cpp
+)
+
+
+add_executable(
+    candidate_voxel_test
+    tests/candidate_voxel_test.cpp
+)
+
+target_link_libraries(
+    candidate_voxel_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME candidate_voxel_test
+    COMMAND candidate_voxel_test
+)
