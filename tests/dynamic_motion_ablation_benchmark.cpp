@@ -763,6 +763,7 @@ enum class AblationMode {
     SplitTemporalLegacyFusion,
     DualTimescaleFusion,
     HystereticDualTimescaleFusion,
+    CandidateProbation,
     Count
 };
 
@@ -782,7 +783,8 @@ constexpr std::array<
     "E full split-assoc",
     "F split-temporal legacy-fusion",
     "G slow-only dual-timescale fusion",
-    "H hysteretic dual-timescale fusion"
+    "H hysteretic dual-timescale fusion",
+    "I hysteretic + candidate probation"
 };
 
 TightlyCoupledLioOptions
@@ -832,7 +834,9 @@ ablationOptions(
         mode ==
             AblationMode::DualTimescaleFusion ||
         mode ==
-            AblationMode::HystereticDualTimescaleFusion;
+            AblationMode::HystereticDualTimescaleFusion ||
+        mode ==
+            AblationMode::CandidateProbation;
 
     const bool use_fusion =
         mode ==
@@ -846,7 +850,9 @@ ablationOptions(
         mode ==
             AblationMode::DualTimescaleFusion ||
         mode ==
-            AblationMode::HystereticDualTimescaleFusion;
+            AblationMode::HystereticDualTimescaleFusion ||
+        mode ==
+            AblationMode::CandidateProbation;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -905,7 +911,9 @@ ablationOptions(
         mode ==
             AblationMode::DualTimescaleFusion ||
         mode ==
-            AblationMode::HystereticDualTimescaleFusion;
+            AblationMode::HystereticDualTimescaleFusion ||
+        mode ==
+            AblationMode::CandidateProbation;
 
     if (
         split_temporal_association
@@ -938,7 +946,9 @@ ablationOptions(
         mode ==
             AblationMode::DualTimescaleFusion ||
         mode ==
-            AblationMode::HystereticDualTimescaleFusion;
+            AblationMode::HystereticDualTimescaleFusion ||
+        mode ==
+            AblationMode::CandidateProbation;
 
     if (
         use_fusion &&
@@ -975,6 +985,44 @@ ablationOptions(
             .stability_map_fusion
             .cap_with_map_persistence_trust =
                 true;
+    }
+
+    if (
+        mode ==
+        AblationMode::CandidateProbation
+    ) {
+        /*
+         * Same fast-attack / slow-release map policy
+         * as H.
+         */
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
+
+        /*
+         * Only difference from H:
+         *
+         * unmatched geometry stays probationary until
+         * three independent physical LiDAR scans
+         * confirm the candidate voxel.
+         */
+        options
+            .stability_map_fusion
+            .enable_candidate_probation =
+                true;
+
+        options
+            .stability_map_fusion
+            .candidate
+            .required_observation_scans =
+                3;
+
+        options
+            .stability_map_fusion
+            .candidate
+            .max_missed_scans =
+                1;
     }
 
     return options;
