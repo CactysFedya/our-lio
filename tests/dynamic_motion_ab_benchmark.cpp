@@ -607,6 +607,26 @@ TightlyCoupledLioOptions stabilityOptions() {
         0.02;
 
     /*
+     * IMPORTANT:
+     *
+     * Registration keeps the historical matcher.
+     *
+     * Only temporal identity uses the locality-aware
+     * association.
+     */
+    options
+        .lidar_measurement
+        .temporal_association
+        .use_normalized_tangent_metric =
+            true;
+
+    options
+        .lidar_measurement
+        .temporal_association
+        .tangent_weight =
+            0.25;
+
+    /*
      * Use probabilistic soft geometry fusion for this
      * experiment.
      */
@@ -633,6 +653,23 @@ TightlyCoupledLioOptions stabilityOptions() {
 
     options.stability_map_fusion.max_match_plane_distance =
         0.50;
+
+    /*
+     * Map stability also follows the temporal
+     * identity association rather than the pose
+     * registration association.
+     */
+    options
+        .stability_map_fusion
+        .association
+        .use_normalized_tangent_metric =
+            true;
+
+    options
+        .stability_map_fusion
+        .association
+        .tangent_weight =
+            0.25;
 
     return options;
 }

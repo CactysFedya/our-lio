@@ -483,3 +483,19 @@ target_link_libraries(
     PRIVATE
         our_lio_core
 )
+
+add_executable(
+    surfel_association_test
+    tests/surfel_association_test.cpp
+)
+
+target_link_libraries(
+    surfel_association_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME surfel_association_test
+    COMMAND surfel_association_test
+)

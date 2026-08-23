@@ -57,6 +57,25 @@ struct PointToPlaneMeasurementOptions {
     double dynamic_information_scale = 0.02;
 
     double minimum_stability_weight = 0.02;
+
+    /*
+     * Geometry association used by the LiDAR
+     * registration measurement.
+     *
+     * Disabled by default to preserve the frozen
+     * V3.2 matcher.
+     */
+    SurfelAssociationOptions association;
+
+    /*
+     * Independent association used only for
+     * post-fit temporal evidence identity.
+     *
+     * This may favor spatial continuity more strongly
+     * than the geometry matcher because it does NOT
+     * participate in the ESKF pose correction.
+     */
+    SurfelAssociationOptions temporal_association;
 };
 
 struct PointToPlaneLinearization {

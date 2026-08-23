@@ -176,7 +176,8 @@ PointToPlaneMeasurement::linearize(
         const auto match =
             map.findBestSurfelMatch(
                 point_world,
-                options.max_plane_distance
+                options.max_plane_distance,
+                options.association
             );
 
         if (!match.has_value()) {
@@ -432,7 +433,8 @@ PointToPlaneMeasurement::collectStabilityEvidence(
         const auto match =
             map.findBestSurfelMatch(
                 point_world,
-                options.max_plane_distance
+                options.max_plane_distance,
+                options.temporal_association
             );
 
         if (!match.has_value()) {

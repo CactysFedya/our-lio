@@ -206,7 +206,8 @@ VoxelMap::insertStabilityAware(
         const auto match =
             findBestSurfelMatch(
                 point.position,
-                options.max_match_plane_distance
+                options.max_match_plane_distance,
+                options.association
             );
 
         if (match.has_value()) {
@@ -429,7 +430,8 @@ void VoxelMap::finalize() {
 std::optional<SurfelMatch>
 VoxelMap::findBestSurfelMatch(
     const Vec3& point_world,
-    const double max_plane_distance
+    const double max_plane_distance,
+    const SurfelAssociationOptions& association
 ) const {
     const VoxelKey center =
         keyFromPoint(
@@ -499,16 +501,95 @@ VoxelMap::findBestSurfelMatch(
                     continue;
                 }
 
-                const double center_distance =
-                    (
-                        point_world -
-                        surfel.mean
-                    ).norm();
+                const Vec3 delta =
+                    point_world -
+                    surfel.mean;
 
-                const double score =
-                    plane_distance +
-                    0.05 *
-                    center_distance;
+                double score = 0.0;
+
+                if (
+                    association
+                        .use_normalized_tangent_metric
+                ) {
+                    /*
+                     * ------------------------------------------------
+                     * Geometry-aware spatial association
+                     * ------------------------------------------------
+                     *
+                     * Separate displacement into:
+                     *
+                     * normal component:
+                     *
+                     *     dn = |n^T delta|
+                     *
+                     * tangent component:
+                     *
+                     *     dt =
+                     *       ||delta - n(n^T delta)||
+                     *
+                     * Both are normalized before they are
+                     * combined, otherwise metres in the normal
+                     * direction and metres in the tangent plane
+                     * have an arbitrary relative scale.
+                     */
+
+                    const double signed_plane_distance =
+                        surfel.normal.dot(
+                            delta
+                        );
+
+                    const Vec3 tangent_delta =
+                        delta -
+                        surfel.normal *
+                        signed_plane_distance;
+
+                    const double tangent_distance =
+                        tangent_delta.norm();
+
+                    const double normal_scale =
+                        std::max(
+                            max_plane_distance,
+                            1e-9
+                        );
+
+                    const double tangent_scale =
+                        std::max(
+                            voxel_size_,
+                            1e-9
+                        );
+
+                    const double normalized_normal =
+                        plane_distance /
+                        normal_scale;
+
+                    const double normalized_tangent =
+                        tangent_distance /
+                        tangent_scale;
+
+                    const double tangent_weight =
+                        std::max(
+                            0.0,
+                            association.tangent_weight
+                        );
+
+                    score =
+                        normalized_normal *
+                            normalized_normal +
+                        tangent_weight *
+                        normalized_tangent *
+                            normalized_tangent;
+                } else {
+                    /*
+                     * Frozen historical V3/V3.2 matcher.
+                     */
+                    const double center_distance =
+                        delta.norm();
+
+                    score =
+                        plane_distance +
+                        0.05 *
+                        center_distance;
+                }
 
                 if (
                     score <

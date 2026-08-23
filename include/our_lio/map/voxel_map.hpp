@@ -161,6 +161,23 @@ struct StabilityMapUpdateResult {
     std::size_t rejected_points = 0;
 };
 
+struct SurfelAssociationOptions {
+    /*
+     * false preserves the frozen historical matcher:
+     *
+     * score =
+     *     plane_distance +
+     *     0.05 * center_distance
+     */
+    bool use_normalized_tangent_metric = false;
+
+    /*
+     * Weight of in-plane locality in the normalized
+     * association metric.
+     */
+    double tangent_weight = 0.25;
+};
+
 struct StabilityMapFusionOptions {
     /*
      * Fresh/untrained surfels are fused normally.
@@ -186,6 +203,8 @@ struct StabilityMapFusionOptions {
     double unmatched_geometry_weight = 1.0;
 
     double max_match_plane_distance = 0.30;
+
+    SurfelAssociationOptions association;
 };
 
 struct MapFusionResult {
@@ -242,7 +261,8 @@ public:
     [[nodiscard]]
     std::optional<SurfelMatch> findBestSurfelMatch(
         const Vec3& point_world,
-        double max_plane_distance
+        double max_plane_distance,
+        const SurfelAssociationOptions& association = {}
     ) const;
 
     /*
