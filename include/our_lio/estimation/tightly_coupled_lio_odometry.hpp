@@ -1,0 +1,99 @@
+#pragma once
+
+#include "our_lio/common/types.hpp"
+#include "our_lio/estimation/error_state_filter.hpp"
+#include "our_lio/estimation/point_to_plane_measurement.hpp"
+#include "our_lio/lidar/deskewer.hpp"
+#include "our_lio/map/voxel_map.hpp"
+#include "our_lio/motion/pose_history.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace our_lio {
+
+struct TightlyCoupledLioOptions {
+    double voxel_size = 0.40;
+
+    EskfNoise eskf_noise;
+
+    Mat15 initial_covariance =
+        Mat15::Identity() * 1e-3;
+
+    PointToPlaneMeasurementOptions lidar_measurement;
+
+    std::size_t min_correspondences = 100;
+};
+
+struct TightlyCoupledLioResult {
+    bool success = false;
+
+    Pose predicted_pose;
+    Pose corrected_pose;
+
+    Vec3 estimated_gyro_bias =
+        Vec3::Zero();
+
+    Vec3 estimated_accel_bias =
+        Vec3::Zero();
+
+    DeskewResult deskew;
+
+    PointToPlaneLinearization lidar_linearization;
+
+    Mat15 covariance =
+        Mat15::Zero();
+
+    std::size_t map_voxels = 0;
+};
+
+class TightlyCoupledLioOdometry {
+public:
+    explicit TightlyCoupledLioOdometry(
+        TightlyCoupledLioOptions options = {}
+    );
+
+    void initialize(
+        const PointCloud& reference_cloud,
+        const ImuState& initial_state
+    );
+
+    [[nodiscard]]
+    TightlyCoupledLioResult process(
+        const PointCloud& raw_scan,
+        const std::vector<ImuSample>& imu_samples,
+        std::uint64_t reference_timestamp_ns
+    );
+
+    [[nodiscard]]
+    const ImuState& state() const noexcept;
+
+    [[nodiscard]]
+    const Mat15& covariance() const noexcept;
+
+    [[nodiscard]]
+    const VoxelMap& map() const noexcept;
+
+    [[nodiscard]]
+    bool initialized() const noexcept;
+
+private:
+    [[nodiscard]]
+    static PointCloud transformCloud(
+        const PointCloud& cloud,
+        const Pose& pose
+    );
+
+    TightlyCoupledLioOptions options_;
+
+    VoxelMap map_;
+
+    ImuState state_;
+
+    Mat15 covariance_;
+
+    bool initialized_ = false;
+};
+
+}  // namespace our_lio

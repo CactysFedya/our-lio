@@ -257,3 +257,25 @@ add_test(
     NAME point_to_plane_eskf_test
     COMMAND point_to_plane_eskf_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/estimation/tightly_coupled_lio_odometry.cpp
+)
+
+add_executable(
+    tightly_coupled_lio_sequence_test
+    tests/tightly_coupled_lio_sequence_test.cpp
+)
+
+target_link_libraries(
+    tightly_coupled_lio_sequence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME tightly_coupled_lio_sequence_test
+    COMMAND tightly_coupled_lio_sequence_test
+)

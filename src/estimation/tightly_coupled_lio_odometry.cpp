@@ -1,0 +1,259 @@
+#include "our_lio/estimation/tightly_coupled_lio_odometry.hpp"
+
+namespace our_lio {
+
+TightlyCoupledLioOdometry::TightlyCoupledLioOdometry(
+    TightlyCoupledLioOptions options
+)
+    : options_(options),
+      map_(options.voxel_size),
+      covariance_(options.initial_covariance) {}
+
+PointCloud
+TightlyCoupledLioOdometry::transformCloud(
+    const PointCloud& cloud,
+    const Pose& pose
+) {
+    PointCloud output;
+
+    output.reserve(
+        cloud.size()
+    );
+
+    for (const auto& point : cloud) {
+        Point transformed;
+
+        transformed.position =
+            pose.transform(
+                point.position
+            );
+
+        transformed.timestamp_ns =
+            point.timestamp_ns;
+
+        output.push_back(
+            transformed
+        );
+    }
+
+    return output;
+}
+
+void
+TightlyCoupledLioOdometry::initialize(
+    const PointCloud& reference_cloud,
+    const ImuState& initial_state
+) {
+    map_.clear();
+
+    state_ =
+        initial_state;
+
+    covariance_ =
+        options_.initial_covariance;
+
+    const PointCloud world_cloud =
+        transformCloud(
+            reference_cloud,
+            state_.pose
+        );
+
+    map_.insert(
+        world_cloud
+    );
+
+    map_.finalize();
+
+    initialized_ = true;
+}
+
+TightlyCoupledLioResult
+TightlyCoupledLioOdometry::process(
+    const PointCloud& raw_scan,
+    const std::vector<ImuSample>& imu_samples,
+    const std::uint64_t reference_timestamp_ns
+) {
+    TightlyCoupledLioResult result;
+
+    if (
+        !initialized_ ||
+        raw_scan.empty() ||
+        imu_samples.size() < 2
+    ) {
+        return result;
+    }
+
+    /*
+     * ------------------------------------------------
+     * 1. Persistent state -> local ESKF instance
+     * ------------------------------------------------
+     */
+
+    ErrorStateFilter filter(
+        state_,
+        covariance_,
+        options_.eskf_noise
+    );
+
+    PoseHistory pose_history;
+
+    pose_history.add(
+        imu_samples.front().timestamp_ns,
+        state_.pose
+    );
+
+    /*
+     * ------------------------------------------------
+     * 2. IMU propagation
+     * ------------------------------------------------
+     */
+
+    for (
+        std::size_t i = 1;
+        i < imu_samples.size();
+        ++i
+    ) {
+        filter.predict(
+            imu_samples[i - 1],
+            imu_samples[i]
+        );
+
+        pose_history.add(
+            filter.state().timestamp_ns,
+            filter.state().pose
+        );
+    }
+
+    result.predicted_pose =
+        filter.state().pose;
+
+    /*
+     * ------------------------------------------------
+     * 3. LiDAR deskew
+     * ------------------------------------------------
+     */
+
+    result.deskew =
+        Deskewer::deskew(
+            raw_scan,
+            pose_history,
+            reference_timestamp_ns
+        );
+
+    if (
+        result.deskew.cloud.empty() ||
+        result.deskew.dropped_points != 0
+    ) {
+        return result;
+    }
+
+    /*
+     * ------------------------------------------------
+     * 4. Raw point-to-plane measurement model
+     *
+     * Important:
+     *
+     * There is NO standalone ICP pose solution here.
+     *
+     * LiDAR residuals are linearized directly around
+     * the predicted ESKF state.
+     * ------------------------------------------------
+     */
+
+    result.lidar_linearization =
+        PointToPlaneMeasurement::linearize(
+            result.deskew.cloud,
+            map_,
+            filter.state().pose,
+            options_.lidar_measurement
+        );
+
+    if (
+        result.lidar_linearization.correspondences <
+        options_.min_correspondences
+    ) {
+        return result;
+    }
+
+    /*
+     * ------------------------------------------------
+     * 5. Direct LiDAR residual -> ESKF update
+     * ------------------------------------------------
+     */
+
+    filter.correctLinearizedLeastSquares(
+        result.lidar_linearization.normal_matrix,
+        result.lidar_linearization.gradient
+    );
+
+    /*
+     * ------------------------------------------------
+     * 6. Persist complete corrected state
+     * ------------------------------------------------
+     */
+
+    state_ =
+        filter.state();
+
+    covariance_ =
+        filter.covariance();
+
+    result.corrected_pose =
+        state_.pose;
+
+    result.estimated_gyro_bias =
+        state_.gyro_bias;
+
+    result.estimated_accel_bias =
+        state_.accel_bias;
+
+    result.covariance =
+        covariance_;
+
+    /*
+     * ------------------------------------------------
+     * 7. Update local map
+     * ------------------------------------------------
+     */
+
+    const PointCloud world_cloud =
+        transformCloud(
+            result.deskew.cloud,
+            state_.pose
+        );
+
+    map_.insert(
+        world_cloud
+    );
+
+    map_.finalize();
+
+    result.map_voxels =
+        map_.voxelCount();
+
+    result.success = true;
+
+    return result;
+}
+
+const ImuState&
+TightlyCoupledLioOdometry::state() const noexcept {
+    return state_;
+}
+
+const Mat15&
+TightlyCoupledLioOdometry::covariance() const noexcept {
+    return covariance_;
+}
+
+const VoxelMap&
+TightlyCoupledLioOdometry::map() const noexcept {
+    return map_;
+}
+
+bool
+TightlyCoupledLioOdometry::initialized() const noexcept {
+    return initialized_;
+}
+
+}  // namespace our_lio
