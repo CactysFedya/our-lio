@@ -461,3 +461,14 @@ add_test(
     NAME stability_aware_map_fusion_test
     COMMAND stability_aware_map_fusion_test
 )
+
+add_executable(
+    dynamic_scene_ab_benchmark
+    tests/dynamic_scene_ab_benchmark.cpp
+)
+
+target_link_libraries(
+    dynamic_scene_ab_benchmark
+    PRIVATE
+        our_lio_core
+)
