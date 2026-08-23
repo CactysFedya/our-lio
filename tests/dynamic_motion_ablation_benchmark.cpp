@@ -767,6 +767,7 @@ enum class AblationMode {
     ZeroFloorHystereticFusion,
     IdentityConsistentFusion,
     DestinationTrustFusion,
+    ZeroDynamicFusion,
     Count
 };
 
@@ -790,7 +791,8 @@ constexpr std::array<
     "I hysteretic + candidate probation",
     "J hysteretic zero fusion floor",
     "K zero-floor identity-consistent fusion",
-    "L zero-floor destination-trust fusion"
+    "L zero-floor destination-trust fusion",
+    "M destination-trust zero-dynamic fusion"
 };
 
 TightlyCoupledLioOptions
@@ -848,7 +850,9 @@ ablationOptions(
         mode ==
             AblationMode::IdentityConsistentFusion ||
         mode ==
-            AblationMode::DestinationTrustFusion;
+            AblationMode::DestinationTrustFusion ||
+        mode ==
+            AblationMode::ZeroDynamicFusion;
 
     const bool use_fusion =
         mode ==
@@ -870,7 +874,9 @@ ablationOptions(
         mode ==
             AblationMode::IdentityConsistentFusion ||
         mode ==
-            AblationMode::DestinationTrustFusion;
+            AblationMode::DestinationTrustFusion ||
+        mode ==
+            AblationMode::ZeroDynamicFusion;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -937,7 +943,9 @@ ablationOptions(
         mode ==
             AblationMode::IdentityConsistentFusion ||
         mode ==
-            AblationMode::DestinationTrustFusion;
+            AblationMode::DestinationTrustFusion ||
+        mode ==
+            AblationMode::ZeroDynamicFusion;
 
     if (
         split_temporal_association
@@ -978,7 +986,9 @@ ablationOptions(
         mode ==
             AblationMode::IdentityConsistentFusion ||
         mode ==
-            AblationMode::DestinationTrustFusion;
+            AblationMode::DestinationTrustFusion ||
+        mode ==
+            AblationMode::ZeroDynamicFusion;
 
     if (
         use_fusion &&
@@ -1128,6 +1138,37 @@ ablationOptions(
             .stability_map_fusion
             .cap_with_destination_persistence_trust =
                 true;
+    }
+
+    if (
+        mode ==
+        AblationMode::ZeroDynamicFusion
+    ) {
+        /*
+         * M = L with exact rejection of geometry once
+         * the temporal state is fully dynamic.
+         *
+         * Transient geometry remains softly weighted.
+         */
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .cap_with_destination_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .minimum_geometry_weight =
+                0.0;
+
+        options
+            .stability_map_fusion
+            .dynamic_geometry_scale =
+                0.0;
     }
 
     return options;
@@ -1533,7 +1574,12 @@ int main() {
                         i
                     ) ==
                         AblationMode::
-                            DestinationTrustFusion
+                            DestinationTrustFusion ||
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::
+                            ZeroDynamicFusion
                 ) {
                     std::cout
                         << "  "
