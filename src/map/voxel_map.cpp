@@ -443,6 +443,128 @@ VoxelMap::insertStabilityAware(
         }
 
         /*
+         * ------------------------------------------------
+         * Instantaneous geometric innovation protection.
+         * ------------------------------------------------
+         *
+         * Temporal state is necessarily causal and can
+         * need several scans to transition from
+         * persistent to dynamic.
+         *
+         * Innovation reacts to the CURRENT observation,
+         * before that temporal transition has completed.
+         */
+        if (
+            options.use_innovation_weight &&
+            match.has_value()
+        ) {
+            const Surfel& innovation_surfel =
+                match->surfel;
+
+            const double sensor_variance =
+                options.innovation_measurement_std *
+                options.innovation_measurement_std;
+
+            if (
+                sensor_variance >
+                    0.0 &&
+                innovation_surfel.normal
+                        .squaredNorm() >
+                    1e-12
+            ) {
+                double map_normal_variance =
+                    0.0;
+
+                if (
+                    options
+                            .innovation_map_covariance_scale >
+                        0.0 &&
+                    innovation_surfel.observations >
+                        0
+                ) {
+                    map_normal_variance =
+                        innovation_surfel.normal.dot(
+                            innovation_surfel.covariance *
+                            innovation_surfel.normal
+                        );
+
+                    map_normal_variance =
+                        std::max(
+                            0.0,
+                            map_normal_variance
+                        );
+
+                    const double
+                        effective_observations =
+                            innovation_surfel
+                                        .effective_observations >
+                                    0.0
+                                ? innovation_surfel
+                                      .effective_observations
+                                : static_cast<double>(
+                                      innovation_surfel
+                                          .observations
+                                  );
+
+                    if (
+                        effective_observations >
+                        0.0
+                    ) {
+                        map_normal_variance /=
+                            effective_observations;
+                    }
+                }
+
+                const double variance =
+                    std::clamp(
+                        sensor_variance +
+                            options
+                                .innovation_map_covariance_scale *
+                                map_normal_variance,
+                        options.innovation_min_variance,
+                        options.innovation_max_variance
+                    );
+
+                const double residual =
+                    innovation_surfel.normal.dot(
+                        point.position -
+                        innovation_surfel.mean
+                    );
+
+                const double normalized_innovation =
+                    std::abs(
+                        residual
+                    ) /
+                    std::sqrt(
+                        variance
+                    );
+
+                const double innovation_scale =
+                    std::max(
+                        options.innovation_scale_sigma,
+                        1e-9
+                    );
+
+                const double scaled =
+                    normalized_innovation /
+                    innovation_scale;
+
+                const double innovation_weight =
+                    std::exp(
+                        -0.5 *
+                        scaled *
+                        scaled
+                    );
+
+                geometry_weight =
+                    std::min(
+                        geometry_weight,
+                        innovation_weight
+                    );
+            }
+        }
+
+        /*
          * Historical behavior stores geometry in the
          * voxel containing the corrected point.
          *

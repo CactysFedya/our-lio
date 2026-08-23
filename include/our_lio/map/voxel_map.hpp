@@ -253,6 +253,41 @@ struct StabilityMapFusionOptions {
     bool cap_with_destination_persistence_trust = false;
 
     /*
+     * Instantaneous geometric innovation protection.
+     *
+     * Unlike temporal stability, this reacts within
+     * the current physical LiDAR scan.
+     *
+     * For a matched surfel:
+     *
+     *   r = n^T (p - mu)
+     *
+     *   z = |r| / sigma
+     *
+     *   w_innovation =
+     *       exp(
+     *           -0.5 *
+     *           (z / innovation_scale_sigma)^2
+     *       )
+     *
+     * Final geometry fusion is capped by this weight.
+     *
+     * Disabled by default to preserve all historical
+     * behavior.
+     */
+    bool use_innovation_weight = false;
+
+    double innovation_measurement_std = 0.02;
+
+    double innovation_map_covariance_scale = 0.0;
+
+    double innovation_min_variance = 1e-8;
+
+    double innovation_max_variance = 1.0;
+
+    double innovation_scale_sigma = 1.5;
+
+    /*
      * Persistent state has implicit weight 1.
      */
     double transient_geometry_scale = 0.20;

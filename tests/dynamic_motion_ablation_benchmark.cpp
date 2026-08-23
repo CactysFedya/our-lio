@@ -768,6 +768,7 @@ enum class AblationMode {
     IdentityConsistentFusion,
     DestinationTrustFusion,
     ZeroDynamicFusion,
+    InnovationProtectedFusion,
     Count
 };
 
@@ -792,7 +793,8 @@ constexpr std::array<
     "J hysteretic zero fusion floor",
     "K zero-floor identity-consistent fusion",
     "L zero-floor destination-trust fusion",
-    "M destination-trust zero-dynamic fusion"
+    "M destination-trust zero-dynamic fusion",
+    "N innovation-protected fusion"
 };
 
 TightlyCoupledLioOptions
@@ -852,7 +854,9 @@ ablationOptions(
         mode ==
             AblationMode::DestinationTrustFusion ||
         mode ==
-            AblationMode::ZeroDynamicFusion;
+            AblationMode::ZeroDynamicFusion ||
+        mode ==
+            AblationMode::InnovationProtectedFusion;
 
     const bool use_fusion =
         mode ==
@@ -876,7 +880,9 @@ ablationOptions(
         mode ==
             AblationMode::DestinationTrustFusion ||
         mode ==
-            AblationMode::ZeroDynamicFusion;
+            AblationMode::ZeroDynamicFusion ||
+        mode ==
+            AblationMode::InnovationProtectedFusion;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -945,7 +951,9 @@ ablationOptions(
         mode ==
             AblationMode::DestinationTrustFusion ||
         mode ==
-            AblationMode::ZeroDynamicFusion;
+            AblationMode::ZeroDynamicFusion ||
+        mode ==
+            AblationMode::InnovationProtectedFusion;
 
     if (
         split_temporal_association
@@ -988,7 +996,9 @@ ablationOptions(
         mode ==
             AblationMode::DestinationTrustFusion ||
         mode ==
-            AblationMode::ZeroDynamicFusion;
+            AblationMode::ZeroDynamicFusion ||
+        mode ==
+            AblationMode::InnovationProtectedFusion;
 
     if (
         use_fusion &&
@@ -1169,6 +1179,77 @@ ablationOptions(
             .stability_map_fusion
             .dynamic_geometry_scale =
                 0.0;
+    }
+
+    if (
+        mode ==
+        AblationMode::InnovationProtectedFusion
+    ) {
+        /*
+         * N = M + instantaneous normalized geometric
+         * innovation protection.
+         */
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .cap_with_destination_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .minimum_geometry_weight =
+                0.0;
+
+        options
+            .stability_map_fusion
+            .dynamic_geometry_scale =
+                0.0;
+
+        options
+            .stability_map_fusion
+            .use_innovation_weight =
+                true;
+
+        /*
+         * Match the current point-to-plane uncertainty
+         * baseline.
+         */
+        options
+            .stability_map_fusion
+            .innovation_measurement_std =
+                options
+                    .lidar_measurement
+                    .measurement_std;
+
+        options
+            .stability_map_fusion
+            .innovation_map_covariance_scale =
+                options
+                    .lidar_measurement
+                    .map_covariance_scale;
+
+        options
+            .stability_map_fusion
+            .innovation_min_variance =
+                options
+                    .lidar_measurement
+                    .min_variance;
+
+        options
+            .stability_map_fusion
+            .innovation_max_variance =
+                options
+                    .lidar_measurement
+                    .max_variance;
+
+        options
+            .stability_map_fusion
+            .innovation_scale_sigma =
+                1.5;
     }
 
     return options;
@@ -1579,7 +1660,12 @@ int main() {
                         i
                     ) ==
                         AblationMode::
-                            ZeroDynamicFusion
+                            ZeroDynamicFusion ||
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::
+                            InnovationProtectedFusion
                 ) {
                     std::cout
                         << "  "
