@@ -359,3 +359,25 @@ add_test(
     NAME protected_corridor_lio_sequence_test
     COMMAND protected_corridor_lio_sequence_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/stability/temporal_stability.cpp
+)
+
+add_executable(
+    temporal_stability_test
+    tests/temporal_stability_test.cpp
+)
+
+target_link_libraries(
+    temporal_stability_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME temporal_stability_test
+    COMMAND temporal_stability_test
+)
