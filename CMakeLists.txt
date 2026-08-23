@@ -472,3 +472,14 @@ target_link_libraries(
     PRIVATE
         our_lio_core
 )
+
+add_executable(
+    dynamic_motion_ab_benchmark
+    tests/dynamic_motion_ab_benchmark.cpp
+)
+
+target_link_libraries(
+    dynamic_motion_ab_benchmark
+    PRIVATE
+        our_lio_core
+)
