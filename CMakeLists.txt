@@ -108,3 +108,42 @@ add_test(
     NAME imu_acceleration_test
     COMMAND imu_acceleration_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/motion/pose_history.cpp
+        src/lidar/deskewer.cpp
+)
+
+add_executable(
+    pose_history_test
+    tests/pose_history_test.cpp
+)
+
+target_link_libraries(
+    pose_history_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME pose_history_test
+    COMMAND pose_history_test
+)
+
+add_executable(
+    deskew_test
+    tests/deskew_test.cpp
+)
+
+target_link_libraries(
+    deskew_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME deskew_test
+    COMMAND deskew_test
+)
