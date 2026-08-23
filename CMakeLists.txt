@@ -607,3 +607,15 @@ add_test(
     NAME candidate_map_integration_test
     COMMAND candidate_map_integration_test
 )
+
+add_executable(
+    new_static_geometry_benchmark
+    tests/new_static_geometry_benchmark.cpp
+)
+
+target_link_libraries(
+    new_static_geometry_benchmark
+    PRIVATE
+        our_lio_core
+)
+
