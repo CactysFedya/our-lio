@@ -230,6 +230,14 @@ TightlyCoupledLioOdometry::process(
      * immediately interpreted as dynamics.
      */
 
+    /*
+     * One identity for the complete physical LiDAR
+     * scan. HMM, persistence and candidate probation
+     * must share this exact time index.
+     */
+    const std::uint64_t current_scan_id =
+        next_stability_scan_id_;
+
     if (
         options_.update_temporal_stability
     ) {
@@ -247,12 +255,11 @@ TightlyCoupledLioOdometry::process(
 
         map_.applyStabilityEvidence(
             evidence,
-            next_stability_scan_id_,
+            current_scan_id,
             options_.temporal_stability,
             options_.map_persistence
         );
 
-        ++next_stability_scan_id_;
     }
 
     /*
@@ -286,6 +293,7 @@ TightlyCoupledLioOdometry::process(
         const MapFusionResult fusion =
             map_.insertStabilityAware(
                 world_cloud,
+                current_scan_id,
                 options_.stability_map_fusion
             );
 
@@ -324,6 +332,12 @@ TightlyCoupledLioOdometry::process(
     }
 
     map_.finalize();
+
+    /*
+     * Advance physical LiDAR time only after every
+     * causal consumer of this scan has finished.
+     */
+    ++next_stability_scan_id_;
 
     result.map_voxels =
         map_.voxelCount();

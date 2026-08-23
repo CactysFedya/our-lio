@@ -590,3 +590,20 @@ add_test(
     NAME candidate_voxel_test
     COMMAND candidate_voxel_test
 )
+
+
+add_executable(
+    candidate_map_integration_test
+    tests/candidate_map_integration_test.cpp
+)
+
+target_link_libraries(
+    candidate_map_integration_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME candidate_map_integration_test
+    COMMAND candidate_map_integration_test
+)

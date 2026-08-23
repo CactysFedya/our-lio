@@ -1,6 +1,7 @@
 #pragma once
 
 #include "our_lio/common/types.hpp"
+#include "our_lio/map/candidate_voxel.hpp"
 #include "our_lio/stability/temporal_stability.hpp"
 #include "our_lio/stability/map_persistence.hpp"
 
@@ -235,6 +236,21 @@ struct StabilityMapFusionOptions {
      */
     double unmatched_geometry_weight = 1.0;
 
+    /*
+     * When enabled, unmatched geometry does NOT enter
+     * the authoritative persistent map immediately.
+     *
+     * It is accumulated in a probationary candidate
+     * layer and promoted only after independent scan
+     * confirmations.
+     *
+     * Disabled by default to preserve all historical
+     * behavior.
+     */
+    bool enable_candidate_probation = false;
+
+    GeometryCandidateOptions candidate;
+
     double max_match_plane_distance = 0.30;
 
     SurfelAssociationOptions association;
@@ -244,6 +260,14 @@ struct MapFusionResult {
     std::size_t points = 0;
 
     std::size_t matched_points = 0;
+
+    std::size_t unmatched_points = 0;
+
+    std::size_t candidate_points = 0;
+
+    std::size_t promoted_candidates = 0;
+
+    std::size_t expired_candidates = 0;
 
     double mean_geometry_weight = 0.0;
 };
@@ -271,6 +295,19 @@ public:
     MapFusionResult insertStabilityAware(
         const PointCloud& cloud,
         const StabilityMapFusionOptions& options = {}
+    );
+
+    /*
+     * Scan-aware API required by candidate probation.
+     *
+     * scan_id must identify the same physical LiDAR
+     * scan used by temporal stability evidence.
+     */
+    [[nodiscard]]
+    MapFusionResult insertStabilityAware(
+        const PointCloud& cloud,
+        std::uint64_t scan_id,
+        const StabilityMapFusionOptions& options
     );
 
     void finalize();
@@ -337,6 +374,9 @@ public:
     std::size_t voxelCount() const noexcept;
 
     [[nodiscard]]
+    std::size_t candidateCount() const noexcept;
+
+    [[nodiscard]]
     double voxelSize() const noexcept;
 
 private:
@@ -395,6 +435,16 @@ private:
         Accumulator,
         VoxelKeyHash
     > voxels_;
+
+    /*
+     * Probationary geometry is deliberately separated
+     * from the authoritative persistent map.
+     */
+    std::unordered_map<
+        VoxelKey,
+        CandidateVoxel,
+        VoxelKeyHash
+    > candidates_;
 };
 
 }  // namespace our_lio

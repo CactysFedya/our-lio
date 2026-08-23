@@ -109,6 +109,8 @@ VoxelMap::VoxelMap(
 
 void VoxelMap::clear() {
     voxels_.clear();
+
+    candidates_.clear();
 }
 
 VoxelKey VoxelMap::keyFromPoint(
@@ -166,6 +168,33 @@ VoxelMap::insertStabilityAware(
     const PointCloud& cloud,
     const StabilityMapFusionOptions& options
 ) {
+    /*
+     * Frozen compatibility path.
+     *
+     * Candidate probation requires an explicit
+     * physical scan identity, therefore the historical
+     * API deliberately keeps it disabled.
+     */
+    StabilityMapFusionOptions historical_options =
+        options;
+
+    historical_options.enable_candidate_probation =
+        false;
+
+    return
+        insertStabilityAware(
+            cloud,
+            0,
+            historical_options
+        );
+}
+
+MapFusionResult
+VoxelMap::insertStabilityAware(
+    const PointCloud& cloud,
+    const std::uint64_t scan_id,
+    const StabilityMapFusionOptions& options
+) {
     MapFusionResult result;
 
     double total_weight =
@@ -203,6 +232,11 @@ VoxelMap::insertStabilityAware(
         double geometry_weight =
             unmatched_weight;
 
+        const VoxelKey point_key =
+            keyFromPoint(
+                point.position
+            );
+
         const auto match =
             findBestSurfelMatch(
                 point.position,
@@ -210,7 +244,60 @@ VoxelMap::insertStabilityAware(
                 options.association
             );
 
+        if (!match.has_value()) {
+            ++result.unmatched_points;
+
+            if (
+                options.enable_candidate_probation
+            ) {
+                ++result.candidate_points;
+
+                auto [candidate_it, inserted] =
+                    candidates_.try_emplace(
+                        point_key,
+                        options.candidate
+                    );
+
+                (void)inserted;
+
+                /*
+                 * Geometry is accumulated point-wise,
+                 * while CandidateVoxel itself guarantees
+                 * only one temporal confirmation per
+                 * physical scan_id.
+                 */
+                (void)candidate_it->second.observePoint(
+                    point.position,
+                    scan_id,
+                    unmatched_weight
+                );
+
+                /*
+                 * This point has NOT modified the
+                 * authoritative persistent map.
+                 *
+                 * Its effective persistent-map weight
+                 * for this scan is therefore zero.
+                 */
+                ++result.points;
+
+                continue;
+            }
+        }
+
         if (match.has_value()) {
+            /*
+             * If this location is now explainable by
+             * persistent geometry, any obsolete local
+             * candidate is no longer needed.
+             */
+            if (
+                options.enable_candidate_probation
+            ) {
+                candidates_.erase(
+                    point_key
+                );
+            }
             ++result.matched_points;
 
             const Surfel& surfel =
@@ -306,9 +393,7 @@ VoxelMap::insertStabilityAware(
 
         auto& voxel =
             voxels_[
-                keyFromPoint(
-                    point.position
-                )
+                point_key
             ];
 
         voxel.sum +=
@@ -329,6 +414,101 @@ VoxelMap::insertStabilityAware(
             geometry_weight;
 
         ++result.points;
+    }
+
+    /*
+     * ------------------------------------------------
+     * Candidate lifecycle is evaluated only AFTER the
+     * complete physical scan has been accumulated.
+     * ------------------------------------------------
+     */
+    if (
+        options.enable_candidate_probation
+    ) {
+        for (
+            auto it =
+                candidates_.begin();
+            it !=
+                candidates_.end();
+        ) {
+            CandidateVoxel& candidate =
+                it->second;
+
+            if (
+                candidate.promoted()
+            ) {
+                const double effective =
+                    candidate
+                        .effectiveObservations();
+
+                if (
+                    effective >
+                    0.0
+                ) {
+                    const Vec3 mean =
+                        candidate.mean();
+
+                    const Mat3 covariance =
+                        candidate.covariance();
+
+                    auto& voxel =
+                        voxels_[
+                            it->first
+                        ];
+
+                    /*
+                     * Reconstruct accumulated first and
+                     * second moments exactly from:
+                     *
+                     *   covariance =
+                     *       E[xx^T] - mu mu^T
+                     */
+                    voxel.sum +=
+                        effective *
+                        mean;
+
+                    voxel.sum_outer +=
+                        effective *
+                        (
+                            covariance +
+                            mean *
+                                mean.transpose()
+                        );
+
+                    voxel.weight_sum +=
+                        effective;
+
+                    voxel.count +=
+                        candidate.pointCount();
+                }
+
+                ++result.promoted_candidates;
+
+                it =
+                    candidates_.erase(
+                        it
+                    );
+
+                continue;
+            }
+
+            if (
+                candidate.expired(
+                    scan_id
+                )
+            ) {
+                ++result.expired_candidates;
+
+                it =
+                    candidates_.erase(
+                        it
+                    );
+
+                continue;
+            }
+
+            ++it;
+        }
     }
 
     if (result.points > 0) {
@@ -966,6 +1146,12 @@ VoxelMap::filterMapUpdateCloud(
 std::size_t
 VoxelMap::voxelCount() const noexcept {
     return voxels_.size();
+}
+
+std::size_t
+VoxelMap::candidateCount() const noexcept {
+    return
+        candidates_.size();
 }
 
 double
