@@ -413,3 +413,19 @@ add_test(
     NAME stability_aware_measurement_test
     COMMAND stability_aware_measurement_test
 )
+
+add_executable(
+    stability_feedback_sequence_test
+    tests/stability_feedback_sequence_test.cpp
+)
+
+target_link_libraries(
+    stability_feedback_sequence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME stability_feedback_sequence_test
+    COMMAND stability_feedback_sequence_test
+)
