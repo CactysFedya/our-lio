@@ -169,3 +169,25 @@ add_test(
     NAME lio_integration_test
     COMMAND lio_integration_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/estimation/lio_odometry.cpp
+)
+
+add_executable(
+    lio_sequence_test
+    tests/lio_sequence_test.cpp
+)
+
+target_link_libraries(
+    lio_sequence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME lio_sequence_test
+    COMMAND lio_sequence_test
+)
