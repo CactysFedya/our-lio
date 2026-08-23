@@ -1,6 +1,7 @@
 #pragma once
 
 #include "our_lio/common/types.hpp"
+#include "our_lio/stability/temporal_stability.hpp"
 
 #include <Eigen/Eigenvalues>
 
@@ -21,35 +22,149 @@ struct VoxelKey {
 };
 
 struct VoxelKeyHash {
-    std::size_t operator()(const VoxelKey& key) const noexcept;
+    std::size_t operator()(
+        const VoxelKey& key
+    ) const noexcept;
 };
 
 struct Surfel {
     Vec3 mean = Vec3::Zero();
+
     Mat3 covariance = Mat3::Zero();
+
     Vec3 normal = Vec3::Zero();
 
     std::size_t observations = 0;
 
     double planarity = 0.0;
+
     bool valid = false;
+
+    /*
+     * Temporal state is copied from persistent
+     * voxel storage when geometry is finalized.
+     *
+     * Surfel itself remains a lightweight snapshot.
+     */
+    StabilityProbabilities stability;
+
+    std::size_t stability_updates = 0;
+};
+
+struct SurfelMatch {
+    VoxelKey key;
+
+    Surfel surfel;
+};
+
+/*
+ * Evidence accumulated during ONE LiDAR scan
+ * for ONE map element.
+ *
+ * Important:
+ *
+ * correspondences != temporal observations.
+ *
+ * 1000 point correspondences with the same surfel
+ * during one scan still produce one temporal update.
+ */
+struct SurfelEvidence {
+    double normalized_residual_sum = 0.0;
+
+    std::size_t correspondences = 0;
+
+    void add(
+        double residual_m,
+        double effective_std_m
+    );
+
+    [[nodiscard]]
+    double meanNormalizedResidual() const noexcept;
+};
+
+class SurfelEvidenceAccumulator {
+public:
+    void clear();
+
+    void add(
+        const VoxelKey& key,
+        double residual_m,
+        double effective_std_m
+    );
+
+    [[nodiscard]]
+    std::size_t size() const noexcept;
+
+    [[nodiscard]]
+    const std::unordered_map<
+        VoxelKey,
+        SurfelEvidence,
+        VoxelKeyHash
+    >& entries() const noexcept;
+
+private:
+    std::unordered_map<
+        VoxelKey,
+        SurfelEvidence,
+        VoxelKeyHash
+    > evidence_;
 };
 
 class VoxelMap {
 public:
-    explicit VoxelMap(double voxel_size);
+    explicit VoxelMap(
+        double voxel_size
+    );
 
     void clear();
 
-    void insert(const PointCloud& cloud);
+    void insert(
+        const PointCloud& cloud
+    );
 
     void finalize();
 
+    /*
+     * Compatibility API used by existing
+     * registration and measurement code.
+     */
     [[nodiscard]]
     std::optional<Surfel> findBestSurfel(
         const Vec3& point_world,
         double max_plane_distance
     ) const;
+
+    /*
+     * Stability-aware correspondence API.
+     *
+     * Returns the map identity together with the
+     * surfel snapshot.
+     */
+    [[nodiscard]]
+    std::optional<SurfelMatch> findBestSurfelMatch(
+        const Vec3& point_world,
+        double max_plane_distance
+    ) const;
+
+    /*
+     * Read one exact map element by identity.
+     */
+    [[nodiscard]]
+    std::optional<Surfel> findSurfel(
+        const VoxelKey& key
+    ) const;
+
+    /*
+     * Apply aggregated evidence from one scan.
+     *
+     * Each voxel may transition at most once for
+     * one scan_id.
+     */
+    void applyStabilityEvidence(
+        const SurfelEvidenceAccumulator& evidence,
+        std::uint64_t scan_id,
+        const TemporalStabilityOptions& options = {}
+    );
 
     [[nodiscard]]
     std::size_t voxelCount() const noexcept;
@@ -60,14 +175,35 @@ public:
 private:
     struct Accumulator {
         Vec3 sum = Vec3::Zero();
+
         Mat3 sum_outer = Mat3::Zero();
+
         std::size_t count = 0;
 
+        /*
+         * Derived geometry snapshot.
+         */
         Surfel surfel;
+
+        /*
+         * Persistent temporal state.
+         *
+         * Unlike surfel geometry, this MUST survive
+         * finalize().
+         */
+        StabilityProbabilities stability;
+
+        std::size_t stability_updates = 0;
+
+        bool has_stability_scan = false;
+
+        std::uint64_t last_stability_scan = 0;
     };
 
     [[nodiscard]]
-    VoxelKey keyFromPoint(const Vec3& point) const;
+    VoxelKey keyFromPoint(
+        const Vec3& point
+    ) const;
 
     double voxel_size_;
 

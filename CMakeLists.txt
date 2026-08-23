@@ -381,3 +381,19 @@ add_test(
     NAME temporal_stability_test
     COMMAND temporal_stability_test
 )
+
+add_executable(
+    surfel_stability_integration_test
+    tests/surfel_stability_integration_test.cpp
+)
+
+target_link_libraries(
+    surfel_stability_integration_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME surfel_stability_integration_test
+    COMMAND surfel_stability_integration_test
+)
