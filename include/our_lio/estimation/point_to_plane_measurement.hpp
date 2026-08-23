@@ -42,6 +42,14 @@ struct PointToPlaneMeasurementOptions {
      * diagnostics.
      */
     double degeneracy_relative_threshold = 1e-5;
+
+    /*
+     * Default false preserves V3/V3.1 behavior.
+     *
+     * When enabled, LiDAR information in
+     * unobservable pose directions is projected out.
+     */
+    bool project_degenerate_directions = false;
 };
 
 struct PointToPlaneLinearization {
@@ -66,6 +74,17 @@ struct PointToPlaneLinearization {
     Eigen::Matrix<double, 6, 1>
         pose_information_eigenvalues =
             Eigen::Matrix<double, 6, 1>::Zero();
+
+    /*
+     * Projector onto observable pose directions.
+     *
+     * Pose error order:
+     *
+     * [dtheta_x dtheta_y dtheta_z
+     *  dp_x     dp_y     dp_z]
+     */
+    Mat6 pose_observability_projector =
+        Mat6::Zero();
 
     std::size_t observable_directions = 0;
 

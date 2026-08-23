@@ -261,6 +261,9 @@ PointToPlaneMeasurement::linearize(
     result.pose_information_eigenvalues =
         eigen_solver.eigenvalues();
 
+    const Mat6 pose_information_eigenvectors =
+        eigen_solver.eigenvectors();
+
     const double maximum_eigenvalue =
         std::max(
             0.0,
@@ -287,6 +290,14 @@ PointToPlaneMeasurement::linearize(
             threshold
         ) {
             ++result.observable_directions;
+
+            const Eigen::Matrix<double, 6, 1>
+                direction =
+                    pose_information_eigenvectors.col(i);
+
+            result.pose_observability_projector.noalias() +=
+                direction *
+                direction.transpose();
         }
     }
 
@@ -302,6 +313,49 @@ PointToPlaneMeasurement::linearize(
 
     result.degenerate =
         result.observable_directions < 6;
+
+    /*
+     * ------------------------------------------------
+     * Optional degeneracy protection
+     * ------------------------------------------------
+     *
+     * LiDAR directly observes only pose error:
+     *
+     * [dtheta, dp].
+     *
+     * Remove information along weak/unobservable
+     * directions before it reaches the ESKF.
+     *
+     * The IMU prior remains untouched and therefore
+     * continues propagating those directions.
+     */
+
+    if (
+        options.project_degenerate_directions &&
+        result.degenerate
+    ) {
+        const Mat6 pose_normal =
+            result.normal_matrix.block<6, 6>(
+                0,
+                0
+            );
+
+        const Eigen::Matrix<double, 6, 1>
+            pose_gradient =
+                result.gradient.head<6>();
+
+        result.normal_matrix.block<6, 6>(
+            0,
+            0
+        ) =
+            result.pose_observability_projector *
+            pose_normal *
+            result.pose_observability_projector;
+
+        result.gradient.head<6>() =
+            result.pose_observability_projector *
+            pose_gradient;
+    }
 
     return result;
 }

@@ -311,3 +311,35 @@ add_test(
     NAME geometry_uncertainty_test
     COMMAND geometry_uncertainty_test
 )
+
+add_executable(
+    corridor_observability_test
+    tests/corridor_observability_test.cpp
+)
+
+target_link_libraries(
+    corridor_observability_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME corridor_observability_test
+    COMMAND corridor_observability_test
+)
+
+add_executable(
+    degeneracy_protection_test
+    tests/degeneracy_protection_test.cpp
+)
+
+target_link_libraries(
+    degeneracy_protection_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME degeneracy_protection_test
+    COMMAND degeneracy_protection_test
+)
