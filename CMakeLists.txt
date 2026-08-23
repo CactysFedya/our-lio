@@ -499,3 +499,14 @@ add_test(
     NAME surfel_association_test
     COMMAND surfel_association_test
 )
+
+add_executable(
+    dynamic_motion_ablation_benchmark
+    tests/dynamic_motion_ablation_benchmark.cpp
+)
+
+target_link_libraries(
+    dynamic_motion_ablation_benchmark
+    PRIVATE
+        our_lio_core
+)
