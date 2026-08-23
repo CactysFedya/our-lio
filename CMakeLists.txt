@@ -213,3 +213,25 @@ add_test(
     NAME error_state_filter_test
     COMMAND error_state_filter_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/estimation/eskf_lio_odometry.cpp
+)
+
+add_executable(
+    eskf_lio_sequence_test
+    tests/eskf_lio_sequence_test.cpp
+)
+
+target_link_libraries(
+    eskf_lio_sequence_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME eskf_lio_sequence_test
+    COMMAND eskf_lio_sequence_test
+)
