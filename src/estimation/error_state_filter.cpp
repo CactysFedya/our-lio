@@ -317,6 +317,83 @@ void ErrorStateFilter::correctPose(
         );
 }
 
+
+void ErrorStateFilter::correctLinearizedLeastSquares(
+    const Mat15& normal_matrix,
+    const Vec15& gradient
+) {
+    /*
+     * Prior:
+     *
+     *   dx ~ N(0, P)
+     *
+     * LiDAR linearized least-squares term:
+     *
+     *   1/2 dx^T A dx + g^T dx
+     *
+     * Posterior information:
+     *
+     *   Lambda = P^-1 + A
+     */
+
+    const Mat15 identity =
+        Mat15::Identity();
+
+    const Mat15 prior_information =
+        covariance_.ldlt().solve(
+            identity
+        );
+
+    const Mat15 posterior_information =
+        prior_information +
+        normal_matrix;
+
+    Mat15 posterior_covariance =
+        posterior_information.ldlt().solve(
+            identity
+        );
+
+    posterior_covariance =
+        0.5 *
+        (
+            posterior_covariance +
+            posterior_covariance.transpose()
+        );
+
+    const Vec15 delta =
+        -posterior_covariance *
+        gradient;
+
+    /*
+     * Inject right-error state into nominal state.
+     *
+     * Error state:
+     *
+     * [dtheta, dp, dv, dbg, dba]
+     */
+
+    state_.pose.rotation =
+        state_.pose.rotation *
+        expSO3(
+            delta.segment<3>(0)
+        );
+
+    state_.pose.translation +=
+        delta.segment<3>(3);
+
+    state_.velocity +=
+        delta.segment<3>(6);
+
+    state_.gyro_bias +=
+        delta.segment<3>(9);
+
+    state_.accel_bias +=
+        delta.segment<3>(12);
+
+    covariance_ =
+        posterior_covariance;
+}
+
 const ImuState&
 ErrorStateFilter::state() const noexcept {
     return state_;

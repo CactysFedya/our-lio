@@ -235,3 +235,25 @@ add_test(
     NAME eskf_lio_sequence_test
     COMMAND eskf_lio_sequence_test
 )
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/estimation/point_to_plane_measurement.cpp
+)
+
+add_executable(
+    point_to_plane_eskf_test
+    tests/point_to_plane_eskf_test.cpp
+)
+
+target_link_libraries(
+    point_to_plane_eskf_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME point_to_plane_eskf_test
+    COMMAND point_to_plane_eskf_test
+)

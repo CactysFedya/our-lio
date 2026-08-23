@@ -46,6 +46,11 @@ public:
         const Mat6& measurement_covariance
     );
 
+    void correctLinearizedLeastSquares(
+        const Mat15& normal_matrix,
+        const Vec15& gradient
+    );
+
     [[nodiscard]]
     const ImuState& state() const noexcept;
 
