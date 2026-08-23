@@ -764,6 +764,7 @@ enum class AblationMode {
     DualTimescaleFusion,
     HystereticDualTimescaleFusion,
     CandidateProbation,
+    ZeroFloorHystereticFusion,
     Count
 };
 
@@ -784,7 +785,8 @@ constexpr std::array<
     "F split-temporal legacy-fusion",
     "G slow-only dual-timescale fusion",
     "H hysteretic dual-timescale fusion",
-    "I hysteretic + candidate probation"
+    "I hysteretic + candidate probation",
+    "J hysteretic zero fusion floor"
 };
 
 TightlyCoupledLioOptions
@@ -836,7 +838,9 @@ ablationOptions(
         mode ==
             AblationMode::HystereticDualTimescaleFusion ||
         mode ==
-            AblationMode::CandidateProbation;
+            AblationMode::CandidateProbation ||
+        mode ==
+            AblationMode::ZeroFloorHystereticFusion;
 
     const bool use_fusion =
         mode ==
@@ -852,7 +856,9 @@ ablationOptions(
         mode ==
             AblationMode::HystereticDualTimescaleFusion ||
         mode ==
-            AblationMode::CandidateProbation;
+            AblationMode::CandidateProbation ||
+        mode ==
+            AblationMode::ZeroFloorHystereticFusion;
 
     options.lidar_measurement.use_stability_weighting =
         use_weighting;
@@ -913,7 +919,9 @@ ablationOptions(
         mode ==
             AblationMode::HystereticDualTimescaleFusion ||
         mode ==
-            AblationMode::CandidateProbation;
+            AblationMode::CandidateProbation ||
+        mode ==
+            AblationMode::ZeroFloorHystereticFusion;
 
     if (
         split_temporal_association
@@ -948,7 +956,9 @@ ablationOptions(
         mode ==
             AblationMode::HystereticDualTimescaleFusion ||
         mode ==
-            AblationMode::CandidateProbation;
+            AblationMode::CandidateProbation ||
+        mode ==
+            AblationMode::ZeroFloorHystereticFusion;
 
     if (
         use_fusion &&
@@ -1023,6 +1033,28 @@ ablationOptions(
             .candidate
             .max_missed_scans =
                 1;
+    }
+
+    if (
+        mode ==
+        AblationMode::ZeroFloorHystereticFusion
+    ) {
+        /*
+         * Same architecture as H.
+         *
+         * Only difference:
+         * persistent-map fusion is allowed to reach
+         * exactly zero when confidence reaches zero.
+         */
+        options
+            .stability_map_fusion
+            .cap_with_map_persistence_trust =
+                true;
+
+        options
+            .stability_map_fusion
+            .minimum_geometry_weight =
+                0.0;
     }
 
     return options;
@@ -1413,10 +1445,20 @@ int main() {
                         i
                     ) ==
                         AblationMode::
-                            HystereticDualTimescaleFusion
+                            HystereticDualTimescaleFusion ||
+                    static_cast<AblationMode>(
+                        i
+                    ) ==
+                        AblationMode::
+                            ZeroFloorHystereticFusion
                 ) {
                     std::cout
-                        << "  H tracked state"
+                        << "  "
+                        << static_cast<char>(
+                            'A' +
+                            static_cast<int>(i)
+                        )
+                        << " tracked state"
                         << " | dynamic scan "
                         << scan_index -
                             kWarmupScans +
