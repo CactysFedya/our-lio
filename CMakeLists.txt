@@ -647,6 +647,10 @@ if(OUR_LIO_BUILD_ROS2)
         sensor_msgs REQUIRED
     )
 
+    find_package(
+        nav_msgs REQUIRED
+    )
+
     add_executable(
         our_lio_input_probe
         tools/ros2/input_probe.cpp
@@ -661,6 +665,23 @@ if(OUR_LIO_BUILD_ROS2)
         our_lio_input_probe
         rclcpp
         sensor_msgs
+    )
+
+    add_executable(
+        our_lio_ros2_runner
+        tools/ros2/our_lio_ros2_runner.cpp
+    )
+
+    target_link_libraries(
+        our_lio_ros2_runner
+        our_lio_core
+    )
+
+    ament_target_dependencies(
+        our_lio_ros2_runner
+        rclcpp
+        sensor_msgs
+        nav_msgs
     )
 
 endif()
