@@ -291,18 +291,29 @@ TightlyCoupledLioOptions makeProfileOptions(
     auto options = makeNOptions();
 
     /*
-     * Ablation profile.
+     * Real-data ablation profiles.
      *
-     * "full":
-     *   Frozen N profile:
-     *   temporal posterior + stability-weighted measurement
-     *   + stability-aware map fusion.
+     * full:
+     *   Temporal inference ON
+     *   Stability-weighted registration ON
+     *   Stability-aware map fusion ON
      *
-     * "baseline":
-     *   Same base OUR-LIO geometry / IMU / ESKF / deskew /
-     *   measurement parameters, but all temporal/dynamic
-     *   feedback into registration and map fusion is disabled.
+     * map_only:
+     *   Temporal inference ON
+     *   Stability-weighted registration OFF
+     *   Stability-aware map fusion ON
+     *
+     * registration_only:
+     *   Temporal inference ON
+     *   Stability-weighted registration ON
+     *   Stability-aware map fusion OFF
+     *
+     * baseline:
+     *   Temporal inference OFF
+     *   Stability-weighted registration OFF
+     *   Stability-aware map fusion OFF
      */
+
     if (stability_profile == "baseline") {
         options.update_temporal_stability =
             false;
@@ -315,7 +326,36 @@ TightlyCoupledLioOptions makeProfileOptions(
 
         options.use_stability_map_fusion =
             false;
+    } else if (stability_profile == "map_only") {
+        options.update_temporal_stability =
+            true;
+
+        options.lidar_measurement.use_stability_weighting =
+            false;
+
+        options.stability_map_update.enabled =
+            false;
+
+        options.use_stability_map_fusion =
+            true;
+    } else if (stability_profile == "registration_only") {
+        options.update_temporal_stability =
+            true;
+
+        options.lidar_measurement.use_stability_weighting =
+            true;
+
+        options.stability_map_update.enabled =
+            false;
+
+        options.use_stability_map_fusion =
+            false;
     }
+
+    /*
+     * "full" needs no modifications because makeNOptions()
+     * already is the frozen complete N profile.
+     */
 
     return options;
 }
@@ -404,6 +444,8 @@ public:
 
         if (
             stability_profile_ != "full" &&
+            stability_profile_ != "map_only" &&
+            stability_profile_ != "registration_only" &&
             stability_profile_ != "baseline"
         ) {
             RCLCPP_WARN(

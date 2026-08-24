@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -eo pipefail
+
+source /opt/ros/jazzy/setup.bash
+
+set -u
+
+export ROS_DOMAIN_ID=77
+
+ROOT="$HOME/our-lio"
+BAG="$HOME/nodrix-lab/fast-livo2-rpi5/datasets/rosbags/stitched_clean_v2_20260812_141255_to_142608"
+BASE="$HOME/lio-benchmark/bag1/our_ablation4_90s"
+
+cat > /tmp/livox_reliable_qos.yaml <<'YAML'
+/livox/lidar:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 256
+
+/livox/imu:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 4096
+YAML
+
+cleanup_all() {
+    pkill -INT -f our_lio_ros2_runner 2>/dev/null || true
+    pkill -INT -f '/opt/ros/jazzy/bin/ros2 bag play' 2>/dev/null || true
+    sleep 2
+}
+
+wait_for_subscribers() {
+    echo "Waiting for OUR-LIO subscriptions..."
+
+    for i in $(seq 1 50); do
+        LIDAR_OK=0
+        IMU_OK=0
+
+        ros2 topic info /livox/lidar 2>/dev/null \
+            | grep -q 'Subscription count: 1' \
+            && LIDAR_OK=1 || true
+
+        ros2 topic info /livox/imu 2>/dev/null \
+            | grep -q 'Subscription count: 1' \
+            && IMU_OK=1 || true
+
+        if [ "$LIDAR_OK" -eq 1 ] && [ "$IMU_OK" -eq 1 ]; then
+            echo "Subscriptions ready."
+            return 0
+        fi
+
+        sleep 0.1
+    done
+
+    echo "ERROR: subscriptions did not become ready"
+    return 1
+}
+
+run_profile() {
+    PROFILE="$1"
+    OUT="$BASE/$PROFILE"
+
+    echo
+    echo "=========================================="
+    echo " OUR-LIO profile=$PROFILE"
+    echo "=========================================="
+
+    cleanup_all
+
+    rm -rf "$OUT"
+    mkdir -p "$OUT"
+
+    "$ROOT/build-ros2/our_lio_ros2_runner" \
+        --ros-args \
+        -p stability_profile:="$PROFILE" \
+        -p reliable_input:=true \
+        -p publish_map:=false \
+        -p diagnostics_csv:="$OUT/diagnostics.csv" \
+        -p trajectory_tum:="$OUT/trajectory.tum" \
+        > "$OUT/runner.log" 2>&1 &
+
+    RUNNER_PID=$!
+
+    echo "Waiting 3 s for ROS discovery..."
+    sleep 3
+
+    ros2 bag play \
+        --start-offset 10 \
+        --playback-duration 90 \
+        --qos-profile-overrides-path /tmp/livox_reliable_qos.yaml \
+        --disable-keyboard-controls \
+        "$BAG" \
+        > "$OUT/play.log" 2>&1
+
+    # Give the runner a moment to consume queued reliable messages.
+    sleep 2
+
+    kill -INT "$RUNNER_PID" 2>/dev/null || true
+    wait "$RUNNER_PID" 2>/dev/null || true
+
+    echo
+    echo "profile=$PROFILE"
+    wc -l \
+        "$OUT/trajectory.tum" \
+        "$OUT/diagnostics.csv"
+
+    echo
+    grep -E \
+        'stability_profile=|first_point_ns|Large LiDAR time overlap' \
+        "$OUT/runner.log" \
+        | head -20 || true
+
+    echo
+    grep 'OUR-LIO PERF' \
+        "$OUT/runner.log" \
+        | tail -3 || true
+}
+
+trap cleanup_all EXIT INT TERM
+
+cleanup_all
+
+run_profile full
+run_profile map_only
+run_profile registration_only
+run_profile baseline
+
+echo
+echo "=========================================="
+echo " RUNS COMPLETE"
+echo "=========================================="
+
+for PROFILE in \
+    full \
+    map_only \
+    registration_only \
+    baseline
+do
+    echo
+    echo "=========================================="
+    echo " METRICS: $PROFILE"
+    echo "=========================================="
+
+    python3 \
+        "$ROOT/tools/analysis/stationary_tum_metrics.py" \
+        "$BASE/$PROFILE/trajectory.tum"
+done
+
