@@ -410,6 +410,12 @@ public:
                 "/tmp/our_lio_trajectory.tum"
             );
 
+        final_map_path_ =
+            declare_parameter<std::string>(
+                "final_map_csv",
+                ""
+            );
+
         imu_init_seconds_ =
             declare_parameter<double>(
                 "imu_init_seconds",
@@ -2441,6 +2447,123 @@ private:
         }
     }
 
+public:
+    void exportFinalMap() {
+        if (final_map_path_.empty()) {
+            return;
+        }
+
+        if (!odometry_) {
+            RCLCPP_WARN(
+                get_logger(),
+                "final map export skipped: odometry is not initialized"
+            );
+            return;
+        }
+
+        const std::filesystem::path output_path(
+            final_map_path_
+        );
+
+        if (
+            output_path.has_parent_path() &&
+            !output_path.parent_path().empty()
+        ) {
+            std::filesystem::create_directories(
+                output_path.parent_path()
+            );
+        }
+
+        std::ofstream out(
+            final_map_path_,
+            std::ios::out |
+            std::ios::trunc
+        );
+
+        if (!out) {
+            RCLCPP_ERROR(
+                get_logger(),
+                "cannot open final map CSV: %s",
+                final_map_path_.c_str()
+            );
+            return;
+        }
+
+        out
+            << "x,y,z,"
+            << "nx,ny,nz,"
+            << "cov_xx,cov_xy,cov_xz,"
+            << "cov_yx,cov_yy,cov_yz,"
+            << "cov_zx,cov_zy,cov_zz,"
+            << "observations,"
+            << "effective_observations,"
+            << "planarity,"
+            << "valid,"
+            << "p_persistent,"
+            << "p_transient,"
+            << "p_dynamic,"
+            << "stability_updates,"
+            << "map_persistence_trust,"
+            << "map_persistence_updates"
+            << '\n';
+
+        out << std::setprecision(17);
+
+        const auto snapshot =
+            odometry_
+                ->map()
+                .surfelSnapshot();
+
+        std::size_t written = 0;
+
+        for (const auto& surfel : snapshot) {
+            out
+                << surfel.mean.x() << ','
+                << surfel.mean.y() << ','
+                << surfel.mean.z() << ','
+
+                << surfel.normal.x() << ','
+                << surfel.normal.y() << ','
+                << surfel.normal.z() << ','
+
+                << surfel.covariance(0, 0) << ','
+                << surfel.covariance(0, 1) << ','
+                << surfel.covariance(0, 2) << ','
+                << surfel.covariance(1, 0) << ','
+                << surfel.covariance(1, 1) << ','
+                << surfel.covariance(1, 2) << ','
+                << surfel.covariance(2, 0) << ','
+                << surfel.covariance(2, 1) << ','
+                << surfel.covariance(2, 2) << ','
+
+                << surfel.observations << ','
+                << surfel.effective_observations << ','
+                << surfel.planarity << ','
+                << (surfel.valid ? 1 : 0) << ','
+
+                << surfel.stability.persistent << ','
+                << surfel.stability.transient << ','
+                << surfel.stability.dynamic << ','
+
+                << surfel.stability_updates << ','
+                << surfel.map_persistence_trust << ','
+                << surfel.map_persistence_updates
+                << '\n';
+
+            ++written;
+        }
+
+        out.flush();
+
+        RCLCPP_INFO(
+            get_logger(),
+            "final_map_csv=%s surfels=%zu",
+            final_map_path_.c_str(),
+            written
+        );
+    }
+
+private:
     std::unique_ptr<
         TightlyCoupledLioOdometry
     > odometry_;
@@ -2543,6 +2666,7 @@ private:
 
     std::string diagnostics_path_;
     std::string trajectory_path_;
+    std::string final_map_path_;
 
     std::ofstream diagnostics_;
     std::ofstream trajectory_;
@@ -2586,6 +2710,8 @@ int main(
     rclcpp::spin(
         node
     );
+
+    node->exportFinalMap();
 
     rclcpp::shutdown();
 
