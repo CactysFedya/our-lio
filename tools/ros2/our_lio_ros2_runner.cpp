@@ -285,6 +285,42 @@ TightlyCoupledLioOptions makeNOptions() {
     return options;
 }
 
+TightlyCoupledLioOptions makeProfileOptions(
+    const std::string& stability_profile
+) {
+    auto options = makeNOptions();
+
+    /*
+     * Ablation profile.
+     *
+     * "full":
+     *   Frozen N profile:
+     *   temporal posterior + stability-weighted measurement
+     *   + stability-aware map fusion.
+     *
+     * "baseline":
+     *   Same base OUR-LIO geometry / IMU / ESKF / deskew /
+     *   measurement parameters, but all temporal/dynamic
+     *   feedback into registration and map fusion is disabled.
+     */
+    if (stability_profile == "baseline") {
+        options.update_temporal_stability =
+            false;
+
+        options.lidar_measurement.use_stability_weighting =
+            false;
+
+        options.stability_map_update.enabled =
+            false;
+
+        options.use_stability_map_fusion =
+            false;
+    }
+
+    return options;
+}
+
+
 struct RawImu {
     std::uint64_t timestamp_ns = 0;
 
@@ -320,14 +356,7 @@ class OurLioRos2Runner final
 
 public:
     OurLioRos2Runner()
-        : Node("our_lio_ros2_runner"),
-          odometry_(
-              std::make_unique<
-                  TightlyCoupledLioOdometry
-              >(
-                  makeNOptions()
-              )
-          ) {
+        : Node("our_lio_ros2_runner") {
 
         diagnostics_path_ =
             declare_parameter<std::string>(
@@ -365,6 +394,36 @@ public:
                     1,
                     configured_point_stride
                 )
+            );
+
+        stability_profile_ =
+            declare_parameter<std::string>(
+                "stability_profile",
+                "full"
+            );
+
+        if (
+            stability_profile_ != "full" &&
+            stability_profile_ != "baseline"
+        ) {
+            RCLCPP_WARN(
+                get_logger(),
+                "unknown stability_profile='%s'; using profile full",
+                stability_profile_.c_str()
+            );
+
+            stability_profile_ = "full";
+        }
+
+        /*
+         * The algorithm must be materialized only after the
+         * profile parameter has been declared and validated.
+         */
+        odometry_ =
+            std::make_unique<
+                TightlyCoupledLioOdometry
+            >(
+                makeProfileOptions(stability_profile_)
             );
 
         reliable_input_ =
@@ -540,7 +599,8 @@ public:
 
         RCLCPP_INFO(
             get_logger(),
-            "profile=N innovation-protected fusion"
+            "stability_profile=%s",
+            stability_profile_.c_str()
         );
 
         RCLCPP_INFO(
@@ -2426,6 +2486,9 @@ private:
 
     int point_stride_ =
         2;
+
+    std::string stability_profile_ =
+        "full";
 
     bool reliable_input_ =
         false;

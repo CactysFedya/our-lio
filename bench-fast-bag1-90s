@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+
+set -eo pipefail
+
+source /opt/ros/jazzy/setup.bash
+
+if [ -f "$HOME/livox_ws/install/setup.bash" ]; then
+    source "$HOME/livox_ws/install/setup.bash"
+fi
+
+source /tmp/nodrix-old-fastlivo-ws/install/setup.bash
+
+export ROS_DOMAIN_ID=77
+
+ROOT="$HOME/our-lio"
+
+PROJECT="$HOME/nodrix-lab/fast-livo2-rpi5"
+
+BAG="$PROJECT/datasets/rosbags/stitched_clean_v2_20260812_141255_to_142608"
+
+LIO_CONFIG="$PROJECT/generated/fast-livo2/mid360s_lio_test.yaml"
+
+CAM_CONFIG="$PROJECT/generated/fast-livo2/camera_ipc_b022_6mm_640x360.yaml"
+
+OUT="$HOME/lio-benchmark/bag1/fast_livo2_90s_clean"
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+cat > /tmp/livox_reliable_qos.yaml <<'YAML'
+/livox/lidar:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 256
+
+/livox/imu:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 4096
+YAML
+
+FAST_PID=""
+REC_PID=""
+BAG_PID=""
+
+cleanup() {
+    trap - EXIT INT TERM
+    set +e
+
+    [ -n "$BAG_PID" ] && \
+        kill -INT "$BAG_PID" 2>/dev/null
+
+    [ -n "$REC_PID" ] && \
+        kill -INT "$REC_PID" 2>/dev/null
+
+    [ -n "$FAST_PID" ] && \
+        kill -INT "$FAST_PID" 2>/dev/null
+
+    sleep 2
+
+    [ -n "$BAG_PID" ] && \
+        kill -TERM "$BAG_PID" 2>/dev/null
+
+    [ -n "$REC_PID" ] && \
+        kill -TERM "$REC_PID" 2>/dev/null
+
+    [ -n "$FAST_PID" ] && \
+        kill -TERM "$FAST_PID" 2>/dev/null
+
+    wait 2>/dev/null || true
+}
+
+trap cleanup EXIT INT TERM
+
+echo "========================================"
+echo " FAST-LIVO2 BAG1 stationary 90 s"
+echo " ROS_DOMAIN_ID=$ROS_DOMAIN_ID"
+echo "========================================"
+
+echo
+echo "LIO config:"
+echo "  $LIO_CONFIG"
+
+echo
+echo "Camera config:"
+echo "  $CAM_CONFIG"
+
+echo
+echo "[1/3] FAST-LIVO2"
+
+ros2 launch fast_livo \
+    mapping_aviz_metacamedu.launch.py \
+    use_rviz:=False \
+    avia_params_file:="$LIO_CONFIG" \
+    camera_params_file:="$CAM_CONFIG" \
+    > "$OUT/fast_livo.log" \
+    2>&1 &
+
+FAST_PID=$!
+
+sleep 3
+
+echo "[2/3] TUM recorder"
+
+python3 \
+    "$ROOT/tools/analysis/odom_to_tum_recorder.py" \
+    --topic /aft_mapped_to_init \
+    --output "$OUT/trajectory.tum" \
+    > "$OUT/trajectory_recorder.log" \
+    2>&1 &
+
+REC_PID=$!
+
+sleep 1
+
+echo "[3/3] BAG1"
+
+ros2 bag play \
+    --start-offset 10 \
+    --playback-duration 90 \
+    --qos-profile-overrides-path \
+        /tmp/livox_reliable_qos.yaml \
+    --disable-keyboard-controls \
+    "$BAG" \
+    > "$OUT/play.log" \
+    2>&1 &
+
+BAG_PID=$!
+
+wait "$BAG_PID"
+
+sleep 2
+
+kill -INT "$REC_PID" 2>/dev/null || true
+sleep 1
+
+kill -INT "$FAST_PID" 2>/dev/null || true
+sleep 1
+
+echo
+echo "========================================"
+echo " RESULT"
+echo "========================================"
+
+wc -l "$OUT/trajectory.tum"
+
+echo
+echo "Last poses:"
+tail -5 "$OUT/trajectory.tum"
+
+echo
+echo "FAST warnings/errors:"
+grep -Ei \
+    'warn|error|failed' \
+    "$OUT/fast_livo.log" \
+    | tail -20 || true
