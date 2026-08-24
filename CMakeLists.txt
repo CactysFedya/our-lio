@@ -619,3 +619,49 @@ target_link_libraries(
         our_lio_core
 )
 
+
+
+# ---------------------------------------------------------
+# Optional ROS 2 integration tools.
+#
+# OFF by default: our_lio_core remains ROS-independent.
+# ---------------------------------------------------------
+
+option(
+    OUR_LIO_BUILD_ROS2
+    "Build optional ROS 2 integration tools"
+    OFF
+)
+
+if(OUR_LIO_BUILD_ROS2)
+
+    find_package(
+        ament_cmake REQUIRED
+    )
+
+    find_package(
+        rclcpp REQUIRED
+    )
+
+    find_package(
+        sensor_msgs REQUIRED
+    )
+
+    add_executable(
+        our_lio_input_probe
+        tools/ros2/input_probe.cpp
+    )
+
+    target_link_libraries(
+        our_lio_input_probe
+        our_lio_core
+    )
+
+    ament_target_dependencies(
+        our_lio_input_probe
+        rclcpp
+        sensor_msgs
+    )
+
+endif()
+
