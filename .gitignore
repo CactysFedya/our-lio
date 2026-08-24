@@ -6,3 +6,6 @@ build/
 # Local build trees
 /build-*/
 /build/
+
+# Generated from FAST-LIVO2 RViz
+/rviz_cfg/our_lio_fast_livo2.rviz
