@@ -366,6 +366,12 @@ public:
                 )
             );
 
+        reliable_input_ =
+            declare_parameter<bool>(
+                "reliable_input",
+                false
+            );
+
         lidar_to_imu_translation_ =
             Vec3(
                 declare_parameter<double>(
@@ -403,16 +409,39 @@ public:
         auto imu_qos =
             rclcpp::SensorDataQoS();
 
-        imu_qos.keep_last(
-            2048
-        );
-
         auto lidar_qos =
             rclcpp::SensorDataQoS();
 
-        lidar_qos.keep_last(
-            64
-        );
+        if (reliable_input_) {
+            /*
+             * Offline rosbag benchmark mode.
+             *
+             * Large PointCloud2 messages must not be
+             * silently lost by BEST_EFFORT transport.
+             */
+            imu_qos.keep_last(
+                4096
+            );
+
+            imu_qos.reliable();
+
+            lidar_qos.keep_last(
+                256
+            );
+
+            lidar_qos.reliable();
+        } else {
+            /*
+             * Live sensor default.
+             */
+            imu_qos.keep_last(
+                2048
+            );
+
+            lidar_qos.keep_last(
+                64
+            );
+        }
 
         imu_sub_ =
             create_subscription<
@@ -450,6 +479,14 @@ public:
         RCLCPP_INFO(
             get_logger(),
             "profile=N innovation-protected fusion"
+        );
+
+        RCLCPP_INFO(
+            get_logger(),
+            "input_qos=%s",
+            reliable_input_
+                ? "RELIABLE"
+                : "BEST_EFFORT"
         );
 
         RCLCPP_INFO(
@@ -1990,6 +2027,9 @@ private:
 
     int point_stride_ =
         2;
+
+    bool reliable_input_ =
+        false;
 
     std::string diagnostics_path_;
     std::string trajectory_path_;
