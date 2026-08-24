@@ -35,6 +35,7 @@ using our_lio::Mat3;
 using our_lio::Point;
 using our_lio::PointCloud;
 using our_lio::Pose;
+using our_lio::Surfel;
 using our_lio::TightlyCoupledLioOdometry;
 using our_lio::TightlyCoupledLioOptions;
 using our_lio::TightlyCoupledLioResult;
@@ -372,6 +373,27 @@ public:
                 false
             );
 
+
+        publish_map_ =
+            declare_parameter<bool>(
+                "publish_map",
+                true
+            );
+
+        const std::int64_t configured_map_interval =
+            declare_parameter<std::int64_t>(
+                "map_publish_every_n_scans",
+                10
+            );
+
+        map_publish_every_n_scans_ =
+            static_cast<std::size_t>(
+                std::max<std::int64_t>(
+                    1,
+                    configured_map_interval
+                )
+            );
+
         lidar_to_imu_translation_ =
             Vec3(
                 declare_parameter<double>(
@@ -404,6 +426,46 @@ public:
             >(
                 "/our_lio/cloud_registered",
                 10
+            );
+
+
+        const auto map_qos =
+            rclcpp::QoS(
+                1
+            )
+            .reliable()
+            .transient_local();
+
+        map_pub_ =
+            create_publisher<
+                sensor_msgs::msg::PointCloud2
+            >(
+                "/our_lio/map",
+                map_qos
+            );
+
+        map_persistent_pub_ =
+            create_publisher<
+                sensor_msgs::msg::PointCloud2
+            >(
+                "/our_lio/map_persistent",
+                map_qos
+            );
+
+        map_transient_pub_ =
+            create_publisher<
+                sensor_msgs::msg::PointCloud2
+            >(
+                "/our_lio/map_transient",
+                map_qos
+            );
+
+        map_dynamic_pub_ =
+            create_publisher<
+                sensor_msgs::msg::PointCloud2
+            >(
+                "/our_lio/map_dynamic",
+                map_qos
             );
 
         auto imu_qos =
@@ -487,6 +549,16 @@ public:
             reliable_input_
                 ? "RELIABLE"
                 : "BEST_EFFORT"
+        );
+
+
+        RCLCPP_INFO(
+            get_logger(),
+            "map_visualization=%s every=%zu scans",
+            publish_map_
+                ? "ON"
+                : "OFF",
+            map_publish_every_n_scans_
         );
 
         RCLCPP_INFO(
@@ -1360,6 +1432,12 @@ private:
             scan,
             initial_state
         );
+
+
+        publishMapLayers(
+            previous_reference_ns_,
+            true
+        );
     }
 
     void processScan(
@@ -1571,6 +1649,11 @@ private:
             true
         );
 
+
+        publishMapLayers(
+            previous_reference_ns_
+        );
+
         if (
             successful_scans_ % 50 ==
             0
@@ -1613,6 +1696,306 @@ private:
                     .lidar_linearization
                     .mean_stability_weight,
                 result.mean_map_fusion_weight
+            );
+        }
+    }
+
+    enum class StabilityLayer {
+        All,
+        Persistent,
+        Transient,
+        Dynamic
+    };
+
+    [[nodiscard]]
+    static bool surfelBelongsToLayer(
+        const Surfel& surfel,
+        const StabilityLayer layer
+    ) {
+        if (layer == StabilityLayer::All) {
+            return true;
+        }
+
+        /*
+         * Do not assign a semantic temporal class
+         * before the configured N-profile warmup.
+         */
+        if (surfel.stability_updates < 3) {
+            return false;
+        }
+
+        const auto& probability =
+            surfel.stability;
+
+        switch (layer) {
+        case StabilityLayer::Persistent:
+            return
+                probability.persistent >=
+                    probability.transient &&
+                probability.persistent >=
+                    probability.dynamic;
+
+        case StabilityLayer::Transient:
+            return
+                probability.transient >
+                    probability.persistent &&
+                probability.transient >=
+                    probability.dynamic;
+
+        case StabilityLayer::Dynamic:
+            return
+                probability.dynamic >
+                    probability.persistent &&
+                probability.dynamic >
+                    probability.transient;
+
+        case StabilityLayer::All:
+            return true;
+        }
+
+        return false;
+    }
+
+    [[nodiscard]]
+    static float surfelLayerConfidence(
+        const Surfel& surfel,
+        const StabilityLayer layer
+    ) {
+        switch (layer) {
+        case StabilityLayer::Persistent:
+            return static_cast<float>(
+                surfel.stability.persistent
+            );
+
+        case StabilityLayer::Transient:
+            return static_cast<float>(
+                surfel.stability.transient
+            );
+
+        case StabilityLayer::Dynamic:
+            return static_cast<float>(
+                surfel.stability.dynamic
+            );
+
+        case StabilityLayer::All:
+            /*
+             * For the complete authoritative map,
+             * intensity visualizes slow persistence
+             * confidence when it exists.
+             */
+            return static_cast<float>(
+                surfel.map_persistence_updates != 0
+                    ? surfel.map_persistence_trust
+                    : 1.0
+            );
+        }
+
+        return 0.0F;
+    }
+
+    std::size_t publishSurfelLayer(
+        const std::vector<Surfel>& snapshot,
+        const std::uint64_t timestamp_ns,
+        const StabilityLayer layer,
+        const rclcpp::Publisher<
+            sensor_msgs::msg::PointCloud2
+        >::SharedPtr& publisher
+    ) {
+        sensor_msgs::msg::PointCloud2 msg;
+
+        msg.header.stamp =
+            rosStamp(
+                timestamp_ns
+            );
+
+        msg.header.frame_id =
+            "our_lio_init";
+
+        std::size_t point_count = 0;
+
+        for (const auto& surfel : snapshot) {
+            if (
+                surfelBelongsToLayer(
+                    surfel,
+                    layer
+                )
+            ) {
+                ++point_count;
+            }
+        }
+
+        sensor_msgs::PointCloud2Modifier modifier(
+            msg
+        );
+
+        modifier.setPointCloud2Fields(
+            4,
+            "x",
+            1,
+            sensor_msgs::msg::PointField::FLOAT32,
+            "y",
+            1,
+            sensor_msgs::msg::PointField::FLOAT32,
+            "z",
+            1,
+            sensor_msgs::msg::PointField::FLOAT32,
+            "intensity",
+            1,
+            sensor_msgs::msg::PointField::FLOAT32
+        );
+
+        modifier.resize(
+            point_count
+        );
+
+        sensor_msgs::PointCloud2Iterator<float>
+            iter_x(
+                msg,
+                "x"
+            );
+
+        sensor_msgs::PointCloud2Iterator<float>
+            iter_y(
+                msg,
+                "y"
+            );
+
+        sensor_msgs::PointCloud2Iterator<float>
+            iter_z(
+                msg,
+                "z"
+            );
+
+        sensor_msgs::PointCloud2Iterator<float>
+            iter_intensity(
+                msg,
+                "intensity"
+            );
+
+        for (const auto& surfel : snapshot) {
+            if (
+                !surfelBelongsToLayer(
+                    surfel,
+                    layer
+                )
+            ) {
+                continue;
+            }
+
+            *iter_x =
+                static_cast<float>(
+                    surfel.mean.x()
+                );
+
+            *iter_y =
+                static_cast<float>(
+                    surfel.mean.y()
+                );
+
+            *iter_z =
+                static_cast<float>(
+                    surfel.mean.z()
+                );
+
+            *iter_intensity =
+                surfelLayerConfidence(
+                    surfel,
+                    layer
+                );
+
+            ++iter_x;
+            ++iter_y;
+            ++iter_z;
+            ++iter_intensity;
+        }
+
+        publisher->publish(
+            msg
+        );
+
+        return point_count;
+    }
+
+    void publishMapLayers(
+        const std::uint64_t timestamp_ns,
+        const bool force = false
+    ) {
+        if (!publish_map_) {
+            return;
+        }
+
+        if (
+            !force &&
+            successful_scans_ %
+                map_publish_every_n_scans_ !=
+                0
+        ) {
+            return;
+        }
+
+        /*
+         * One immutable snapshot is shared by all
+         * visualization layers.
+         */
+        const auto snapshot =
+            odometry_
+                ->map()
+                .surfelSnapshot();
+
+        const std::size_t all =
+            publishSurfelLayer(
+                snapshot,
+                timestamp_ns,
+                StabilityLayer::All,
+                map_pub_
+            );
+
+        const std::size_t persistent =
+            publishSurfelLayer(
+                snapshot,
+                timestamp_ns,
+                StabilityLayer::Persistent,
+                map_persistent_pub_
+            );
+
+        const std::size_t transient =
+            publishSurfelLayer(
+                snapshot,
+                timestamp_ns,
+                StabilityLayer::Transient,
+                map_transient_pub_
+            );
+
+        const std::size_t dynamic =
+            publishSurfelLayer(
+                snapshot,
+                timestamp_ns,
+                StabilityLayer::Dynamic,
+                map_dynamic_pub_
+            );
+
+        if (
+            force ||
+            successful_scans_ % 50 == 0
+        ) {
+            RCLCPP_INFO(
+                get_logger(),
+                "[MAP VIZ] all=%zu "
+                "persistent=%zu transient=%zu "
+                "dynamic=%zu unclassified=%zu",
+                all,
+                persistent,
+                transient,
+                dynamic,
+                all >=
+                    persistent +
+                    transient +
+                    dynamic
+                    ? all -
+                        persistent -
+                        transient -
+                        dynamic
+                    : 0
             );
         }
     }
@@ -1968,6 +2351,22 @@ private:
         sensor_msgs::msg::PointCloud2
     >::SharedPtr cloud_pub_;
 
+    rclcpp::Publisher<
+        sensor_msgs::msg::PointCloud2
+    >::SharedPtr map_pub_;
+
+    rclcpp::Publisher<
+        sensor_msgs::msg::PointCloud2
+    >::SharedPtr map_persistent_pub_;
+
+    rclcpp::Publisher<
+        sensor_msgs::msg::PointCloud2
+    >::SharedPtr map_transient_pub_;
+
+    rclcpp::Publisher<
+        sensor_msgs::msg::PointCloud2
+    >::SharedPtr map_dynamic_pub_;
+
     rclcpp::Subscription<
         sensor_msgs::msg::Imu
     >::SharedPtr imu_sub_;
@@ -2030,6 +2429,12 @@ private:
 
     bool reliable_input_ =
         false;
+
+    bool publish_map_ =
+        true;
+
+    std::size_t map_publish_every_n_scans_ =
+        10;
 
     std::string diagnostics_path_;
     std::string trajectory_path_;

@@ -633,6 +633,23 @@ option(
     OFF
 )
 
+
+add_executable(
+    voxel_map_snapshot_test
+    tests/voxel_map_snapshot_test.cpp
+)
+
+target_link_libraries(
+    voxel_map_snapshot_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME voxel_map_snapshot_test
+    COMMAND voxel_map_snapshot_test
+)
+
 if(OUR_LIO_BUILD_ROS2)
 
     find_package(
@@ -651,6 +668,15 @@ if(OUR_LIO_BUILD_ROS2)
         nav_msgs REQUIRED
     )
 
+
+    find_package(
+        geometry_msgs REQUIRED
+    )
+
+    find_package(
+        tf2_ros REQUIRED
+    )
+
     add_executable(
         our_lio_input_probe
         tools/ros2/input_probe.cpp
@@ -666,6 +692,20 @@ if(OUR_LIO_BUILD_ROS2)
         rclcpp
         sensor_msgs
     )
+
+    add_executable(
+        our_lio_odometry_tf_bridge
+        tools/ros2/odometry_tf_bridge.cpp
+    )
+
+    ament_target_dependencies(
+        our_lio_odometry_tf_bridge
+        rclcpp
+        nav_msgs
+        geometry_msgs
+        tf2_ros
+    )
+
 
     add_executable(
         our_lio_ros2_runner

@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+
+set -eo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+source /opt/ros/jazzy/setup.bash
+
+if [ -f /tmp/nodrix-old-fastlivo-ws/install/setup.bash ]; then
+    source /tmp/nodrix-old-fastlivo-ws/install/setup.bash
+fi
+
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+
+FAST_PREFIX="$(ros2 pkg prefix fast_livo)"
+
+FAST_RVIZ="$FAST_PREFIX/share/fast_livo/rviz_cfg/fast_livo2.rviz"
+
+if [ ! -f "$FAST_RVIZ" ]; then
+    echo "ERROR: FAST-LIVO2 RViz config not found:"
+    echo "$FAST_RVIZ"
+    exit 1
+fi
+
+mkdir -p rviz_cfg
+mkdir -p /tmp/our-lio-viz
+
+OUR_RVIZ="$ROOT/rviz_cfg/our_lio_fast_livo2.rviz"
+
+echo "========================================"
+echo " OUR-LIO viewer"
+echo " based on FAST-LIVO2 RViz"
+echo "========================================"
+echo
+echo "Source:"
+echo "  $FAST_RVIZ"
+echo
+echo "Generated:"
+echo "  $OUR_RVIZ"
+echo
+
+python3 \
+    "$ROOT/tools/ros2/prepare_our_lio_rviz.py" \
+    "$FAST_RVIZ" \
+    "$OUR_RVIZ"
+
+echo
+echo "===== RVIZ CONFIG CHECK ====="
+
+grep -m1 \
+    'Fixed Frame:' \
+    "$OUR_RVIZ"
+
+grep \
+    'Value: /our_lio/cloud_registered' \
+    "$OUR_RVIZ" \
+    | head
+
+grep \
+    'Value: /our_lio/odometry' \
+    "$OUR_RVIZ" \
+    | head
+
+# ---------------------------------------------------------
+# QoS for deterministic bag playback
+# ---------------------------------------------------------
+
+cat > /tmp/livox_reliable_qos.yaml <<'YAML'
+/livox/lidar:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 256
+
+/livox/imu:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 4096
+YAML
+
+BAG1="$HOME/nodrix-lab/fast-livo2-rpi5/datasets/rosbags/stitched_clean_v2_20260812_141255_to_142608"
+
+if [ ! -d "$BAG1" ]; then
+    echo "ERROR: BAG1 not found:"
+    echo "$BAG1"
+    exit 1
+fi
+
+RUNNER_PID=""
+TF_PID=""
+RVIZ_PID=""
+BAG_PID=""
+
+cleanup() {
+    # Prevent recursive Ctrl+C / EXIT trap calls.
+    trap - EXIT INT TERM
+
+    set +e
+
+    echo
+    echo "Stopping OUR-LIO viewer..."
+
+    [ -n "$BAG_PID" ] && \
+        kill -INT "$BAG_PID" 2>/dev/null
+
+    [ -n "$RVIZ_PID" ] && \
+        kill -INT "$RVIZ_PID" 2>/dev/null
+
+    [ -n "$TF_PID" ] && \
+        kill -INT "$TF_PID" 2>/dev/null
+
+    [ -n "$RUNNER_PID" ] && \
+        kill -INT "$RUNNER_PID" 2>/dev/null
+
+    sleep 1
+
+    [ -n "$BAG_PID" ] && \
+        kill -TERM "$BAG_PID" 2>/dev/null
+
+    [ -n "$RVIZ_PID" ] && \
+        kill -TERM "$RVIZ_PID" 2>/dev/null
+
+    [ -n "$TF_PID" ] && \
+        kill -TERM "$TF_PID" 2>/dev/null
+
+    [ -n "$RUNNER_PID" ] && \
+        kill -TERM "$RUNNER_PID" 2>/dev/null
+
+    wait 2>/dev/null
+
+    echo "Stopped."
+}
+
+trap cleanup EXIT INT TERM
+
+echo
+echo "[1/4] OUR-LIO"
+
+./build-ros2/our_lio_ros2_runner \
+    --ros-args \
+    -p use_sim_time:=true \
+    -p reliable_input:=true \
+    -p publish_map:=true \
+    -p map_publish_every_n_scans:=10 \
+    > /tmp/our-lio-viz/runner.log \
+    2>&1 &
+
+RUNNER_PID=$!
+
+echo "[2/4] TF"
+
+./build-ros2/our_lio_odometry_tf_bridge \
+    --ros-args \
+    -p use_sim_time:=true \
+    > /tmp/our-lio-viz/tf.log \
+    2>&1 &
+
+TF_PID=$!
+
+echo "[3/4] RViz2"
+
+rviz2 \
+    -d "$OUR_RVIZ" \
+    --ros-args \
+    -p use_sim_time:=true \
+    > /tmp/our-lio-viz/rviz.log \
+    2>&1 &
+
+RVIZ_PID=$!
+
+sleep 2
+
+if ! kill -0 "$RVIZ_PID" 2>/dev/null; then
+    echo
+    echo "ERROR: RViz exited during startup."
+    echo
+    echo "===== RVIZ LOG ====="
+    cat /tmp/our-lio-viz/rviz.log
+    exit 1
+fi
+
+echo "[4/4] BAG1"
+echo
+echo "RViz PID: $RVIZ_PID"
+echo "Ctrl+C stops everything."
+echo
+
+ros2 bag play \
+    --clock 100 \
+    --start-offset 10 \
+    --qos-profile-overrides-path \
+        /tmp/livox_reliable_qos.yaml \
+    --disable-keyboard-controls \
+    "$BAG1" &
+
+BAG_PID=$!
+
+wait "$BAG_PID"

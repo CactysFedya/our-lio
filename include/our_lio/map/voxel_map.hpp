@@ -439,6 +439,15 @@ public:
         const StabilityMapUpdateOptions& options
     ) const;
 
+    /*
+     * Read-only finalized map snapshot.
+     *
+     * Intended for diagnostics / visualization.
+     * It does not expose mutable map storage.
+     */
+    [[nodiscard]]
+    std::vector<Surfel> surfelSnapshot() const;
+
     [[nodiscard]]
     std::size_t voxelCount() const noexcept;
 

@@ -1335,6 +1335,30 @@ VoxelMap::filterMapUpdateCloud(
     return result;
 }
 
+std::vector<Surfel>
+VoxelMap::surfelSnapshot() const {
+
+    std::vector<Surfel> snapshot;
+
+    snapshot.reserve(
+        voxels_.size()
+    );
+
+    for (const auto& [key, voxel] : voxels_) {
+        (void) key;
+
+        if (!voxel.surfel.valid) {
+            continue;
+        }
+
+        snapshot.push_back(
+            voxel.surfel
+        );
+    }
+
+    return snapshot;
+}
+
 std::size_t
 VoxelMap::voxelCount() const noexcept {
     return voxels_.size();
