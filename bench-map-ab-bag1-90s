@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -eo pipefail
+
+source /opt/ros/jazzy/setup.bash
+set -u
+
+export ROS_DOMAIN_ID=77
+
+ROOT="$HOME/our-lio"
+
+BAG="$HOME/nodrix-lab/fast-livo2-rpi5/datasets/rosbags/stitched_clean_v2_20260812_141255_to_142608"
+
+BASE="$HOME/lio-benchmark/bag1/map_ab_90s"
+
+cleanup() {
+    pkill -INT -f our_lio_ros2_runner 2>/dev/null || true
+    pkill -INT -f '/opt/ros/jazzy/bin/ros2 bag play' 2>/dev/null || true
+    sleep 3
+}
+
+run_profile() {
+    PROFILE="$1"
+    OUT="$BASE/$PROFILE"
+
+    echo
+    echo "=========================================="
+    echo " MAP BENCHMARK: $PROFILE"
+    echo "=========================================="
+
+    cleanup
+
+    rm -rf "$OUT"
+    mkdir -p "$OUT"
+
+    "$ROOT/build-ros2/our_lio_ros2_runner" \
+        --ros-args \
+        -p stability_profile:="$PROFILE" \
+        -p reliable_input:=true \
+        -p publish_map:=false \
+        -p diagnostics_csv:="$OUT/diagnostics.csv" \
+        -p trajectory_tum:="$OUT/trajectory.tum" \
+        -p final_map_csv:="$OUT/final_map.csv" \
+        > "$OUT/runner.log" 2>&1 &
+
+    PID=$!
+
+    # Большой запас для DDS discovery.
+    sleep 6
+
+    ros2 bag play \
+        --start-offset 10 \
+        --playback-duration 90 \
+        --qos-profile-overrides-path \
+            /tmp/livox_reliable_qos.yaml \
+        --disable-keyboard-controls \
+        "$BAG" \
+        > "$OUT/play.log" 2>&1
+
+    sleep 2
+
+    kill -INT "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+
+    echo
+    echo "profile=$PROFILE"
+
+    wc -l \
+        "$OUT/trajectory.tum" \
+        "$OUT/diagnostics.csv" \
+        "$OUT/final_map.csv"
+
+    echo
+    grep -E \
+        'stability_profile=|first_point_ns|Large LiDAR time overlap|final_map_csv=' \
+        "$OUT/runner.log" \
+        | head -20
+
+    echo
+    grep 'OUR-LIO PERF' \
+        "$OUT/runner.log" \
+        | tail -3
+}
+
+trap cleanup EXIT INT TERM
+
+run_profile full
+run_profile baseline
+
+echo
+echo "=========================================="
+echo " COMPLETE"
+echo "=========================================="
