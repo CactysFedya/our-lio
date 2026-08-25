@@ -149,6 +149,14 @@ struct SurfelEvidence {
      */
     double signed_residual_sum_m = 0.0;
 
+    /*
+     * V2-A.4 observer-only uncertainty channel.
+     *
+     * Second raw moment of signed post-fit residuals
+     * collected for this surfel during one LiDAR scan.
+     */
+    double signed_residual_sq_sum_m2 = 0.0;
+
     std::size_t correspondences = 0;
 
     void add(
@@ -161,6 +169,24 @@ struct SurfelEvidence {
 
     [[nodiscard]]
     double meanSignedResidual() const noexcept;
+
+    /*
+     * Unbiased within-scan sample variance of the
+     * signed residuals.
+     *
+     * Returns zero when fewer than two samples exist.
+     */
+    [[nodiscard]]
+    double signedResidualSampleVariance() const noexcept;
+
+    /*
+     * Standard error of the scan-aggregated signed
+     * residual mean:
+     *
+     *     sqrt(sample_variance / N)
+     */
+    [[nodiscard]]
+    double meanSignedResidualStd() const noexcept;
 };
 
 class SurfelEvidenceAccumulator {

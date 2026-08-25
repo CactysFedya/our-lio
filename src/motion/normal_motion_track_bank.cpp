@@ -455,6 +455,48 @@ NormalMotionTrackBank::update(
             ) /
             dt_s;
 
+        /*
+         * V2-A.4 diagnostic uncertainty only.
+         *
+         * If the two scan-level normal coordinates have
+         * standard errors sigma_(k-1) and sigma_k:
+         *
+         * sigma_v =
+         *   sqrt(sigma_(k-1)^2 + sigma_k^2) / dt
+         *
+         * No estimator or association feedback.
+         */
+        double velocity_observation_std_mps = 0.0;
+
+        bool has_velocity_observation_std = false;
+
+        if (
+            track.has_normal_position_std &&
+            observation.has_normal_position_std &&
+            std::isfinite(
+                track.last_normal_position_std_m
+            ) &&
+            std::isfinite(
+                observation.normal_position_std_m
+            ) &&
+            track.last_normal_position_std_m >= 0.0 &&
+            observation.normal_position_std_m >= 0.0
+        ) {
+            velocity_observation_std_mps =
+                std::sqrt(
+                    track.last_normal_position_std_m *
+                    track.last_normal_position_std_m +
+                    observation.normal_position_std_m *
+                    observation.normal_position_std_m
+                ) /
+                dt_s;
+
+            has_velocity_observation_std =
+                std::isfinite(
+                    velocity_observation_std_mps
+                );
+        }
+
         if (
             std::isfinite(
                 velocity_observation
@@ -463,6 +505,15 @@ NormalMotionTrackBank::update(
             track
                 .last_velocity_observation_mps =
                 velocity_observation;
+
+            track
+                .last_velocity_observation_std_mps =
+                has_velocity_observation_std
+                ? velocity_observation_std_mps
+                : 0.0;
+
+            track.has_velocity_observation_std =
+                has_velocity_observation_std;
 
             if (
                 !track.velocity_initialized
@@ -507,6 +558,14 @@ NormalMotionTrackBank::update(
 
         track.position =
             observation.position;
+
+        track.last_normal_position_std_m =
+            observation.has_normal_position_std
+            ? observation.normal_position_std_m
+            : 0.0;
+
+        track.has_normal_position_std =
+            observation.has_normal_position_std;
 
         track.normal =
             observation_normal;
@@ -566,6 +625,14 @@ NormalMotionTrackBank::update(
 
         track.position =
             observation.position;
+
+        track.last_normal_position_std_m =
+            observation.has_normal_position_std
+            ? observation.normal_position_std_m
+            : 0.0;
+
+        track.has_normal_position_std =
+            observation.has_normal_position_std;
 
         track.normal =
             normal;

@@ -374,6 +374,32 @@ TightlyCoupledLioOdometry::process(
                 track_observation.normal =
                     normal;
 
+                /*
+                 * V2-A.4 telemetry-only observation
+                 * uncertainty.
+                 */
+                if (
+                    observation.correspondences >= 2
+                ) {
+                    const double normal_position_std_m =
+                        observation
+                            .meanSignedResidualStd();
+
+                    if (
+                        std::isfinite(
+                            normal_position_std_m
+                        )
+                    ) {
+                        track_observation
+                            .normal_position_std_m =
+                            normal_position_std_m;
+
+                        track_observation
+                            .has_normal_position_std =
+                            true;
+                    }
+                }
+
                 track_observation.timestamp_ns =
                     reference_timestamp_ns;
 

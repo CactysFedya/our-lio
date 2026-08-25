@@ -922,6 +922,9 @@ private:
                 << "normal_y,"
                 << "normal_z,"
                 << "velocity_observation_mps,"
+                << "normal_position_std_m,"
+                << "velocity_observation_std_mps,"
+                << "has_velocity_observation_std,"
                 << "normal_velocity_mps,"
                 << "mean_abs_innovation_mps,"
                 << "age_updates,"
@@ -2780,6 +2783,16 @@ private:
                 << track.normal.z()
                 << ','
                 << track.last_velocity_observation_mps
+                << ','
+                << track.last_normal_position_std_m
+                << ','
+                << track.last_velocity_observation_std_mps
+                << ','
+                << (
+                    track.has_velocity_observation_std
+                    ? 1
+                    : 0
+                )
                 << ','
                 << track.normal_velocity_mps
                 << ','

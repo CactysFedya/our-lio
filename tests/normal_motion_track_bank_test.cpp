@@ -319,6 +319,89 @@ int main() {
 
     /*
      * ------------------------------------------------
+     * V2-A.4 velocity observation uncertainty
+     * ------------------------------------------------
+     *
+     * sigma_0 = 0.01 m
+     * sigma_1 = 0.02 m
+     * dt      = 0.10 s
+     *
+     * expected:
+     *
+     * sigma_v =
+     *   sqrt(0.01^2 + 0.02^2) / 0.10
+     */
+    NormalMotionTrackBank uncertainty_bank(
+        options
+    );
+
+    NormalMotionTrackObservation u0 =
+        observation(
+            0,
+            0.00,
+            2000000000ULL
+        );
+
+    u0.normal_position_std_m =
+        0.01;
+
+    u0.has_normal_position_std =
+        true;
+
+    (void)uncertainty_bank.update(
+        {u0},
+        2000000000ULL
+    );
+
+    NormalMotionTrackObservation u1 =
+        observation(
+            0,
+            0.05,
+            2000000000ULL +
+                dt_ns
+        );
+
+    u1.normal_position_std_m =
+        0.02;
+
+    u1.has_normal_position_std =
+        true;
+
+    const auto uncertainty_result =
+        uncertainty_bank.update(
+            {u1},
+            2000000000ULL +
+                dt_ns
+        );
+
+    require(
+        uncertainty_result.matched == 1,
+        "uncertainty changed association"
+    );
+
+    require(
+        uncertainty_bank.tracks().size() == 1,
+        "uncertainty split track"
+    );
+
+    const double expected_velocity_std =
+        std::sqrt(
+            0.01 * 0.01 +
+            0.02 * 0.02
+        ) /
+        0.10;
+
+    require(
+        near(
+            uncertainty_bank.tracks()[0]
+                .last_velocity_observation_std_mps,
+            expected_velocity_std
+        ),
+        "wrong propagated velocity observation std"
+    );
+
+    /*
+     * ------------------------------------------------
      * Association must NOT use estimated velocity
      * ------------------------------------------------
      *

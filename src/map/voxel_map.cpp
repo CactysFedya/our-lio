@@ -64,6 +64,10 @@ void SurfelEvidence::add(
     signed_residual_sum_m +=
         residual_m;
 
+    signed_residual_sq_sum_m2 +=
+        residual_m *
+        residual_m;
+
     ++correspondences;
 }
 
@@ -91,6 +95,56 @@ SurfelEvidence::meanSignedResidual() const noexcept {
         static_cast<double>(
             correspondences
         );
+}
+
+double
+SurfelEvidence::signedResidualSampleVariance() const noexcept {
+    if (correspondences < 2) {
+        return 0.0;
+    }
+
+    const double n =
+        static_cast<double>(
+            correspondences
+        );
+
+    const double centered_sum =
+        signed_residual_sq_sum_m2 -
+        (
+            signed_residual_sum_m *
+            signed_residual_sum_m
+        ) /
+        n;
+
+    /*
+     * Floating-point cancellation can produce a tiny
+     * negative value for mathematically zero variance.
+     */
+    const double nonnegative_sum =
+        centered_sum > 0.0
+        ? centered_sum
+        : 0.0;
+
+    return
+        nonnegative_sum /
+        (n - 1.0);
+}
+
+double
+SurfelEvidence::meanSignedResidualStd() const noexcept {
+    if (correspondences < 2) {
+        return 0.0;
+    }
+
+    const double n =
+        static_cast<double>(
+            correspondences
+        );
+
+    return std::sqrt(
+        signedResidualSampleVariance() /
+        n
+    );
 }
 
 void

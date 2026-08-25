@@ -31,6 +31,16 @@ struct NormalMotionTrackObservation {
     Vec3 normal =
         Vec3::Zero();
 
+    /*
+     * V2-A.4 observer-only uncertainty.
+     *
+     * Standard error of the scan-aggregated normal
+     * coordinate / signed residual mean.
+     */
+    double normal_position_std_m = 0.0;
+
+    bool has_normal_position_std = false;
+
     std::uint64_t timestamp_ns = 0;
 };
 
@@ -102,6 +112,20 @@ struct NormalMotionTrack {
     std::uint64_t last_timestamp_ns = 0;
 
     double last_velocity_observation_mps = 0.0;
+
+    /*
+     * V2-A.4 telemetry only.
+     *
+     * Previous/current scan-level normal-position
+     * uncertainty propagated through finite difference.
+     */
+    double last_velocity_observation_std_mps = 0.0;
+
+    bool has_velocity_observation_std = false;
+
+    double last_normal_position_std_m = 0.0;
+
+    bool has_normal_position_std = false;
 
     double normal_velocity_mps = 0.0;
 

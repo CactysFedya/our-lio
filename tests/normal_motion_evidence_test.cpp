@@ -154,6 +154,71 @@ int main() {
         "empty signed evidence"
     );
 
+    /*
+     * ------------------------------------------------
+     * CASE 4
+     *
+     * V2-A.4 within-scan residual uncertainty.
+     * ------------------------------------------------
+     *
+     * Samples:
+     *
+     *     +0.01, +0.03, +0.05 m
+     *
+     * mean = 0.03
+     *
+     * unbiased sample variance:
+     *
+     *     ((-.02)^2 + 0 + (.02)^2) / 2
+     *     = 0.0004 m^2
+     *
+     * standard error of mean:
+     *
+     *     sqrt(0.0004 / 3)
+     */
+    SurfelEvidence uncertainty;
+
+    uncertainty.add(
+        +0.01,
+        0.02
+    );
+
+    uncertainty.add(
+        +0.03,
+        0.02
+    );
+
+    uncertainty.add(
+        +0.05,
+        0.02
+    );
+
+    require(
+        near(
+            uncertainty.meanSignedResidual(),
+            0.03
+        ),
+        "wrong uncertainty-test residual mean"
+    );
+
+    require(
+        near(
+            uncertainty.signedResidualSampleVariance(),
+            0.0004
+        ),
+        "wrong signed residual sample variance"
+    );
+
+    require(
+        near(
+            uncertainty.meanSignedResidualStd(),
+            std::sqrt(
+                0.0004 / 3.0
+            )
+        ),
+        "wrong signed residual mean std"
+    );
+
     std::cout
         << "normal_motion_evidence_test PASSED\n";
 
