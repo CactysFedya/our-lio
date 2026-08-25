@@ -777,3 +777,27 @@ add_test(
     NAME surfel_entries_snapshot_test
     COMMAND surfel_entries_snapshot_test
 )
+
+
+target_sources(
+    our_lio_core
+    PRIVATE
+        src/motion/normal_motion_track_bank.cpp
+)
+
+
+add_executable(
+    normal_motion_track_bank_test
+    tests/normal_motion_track_bank_test.cpp
+)
+
+target_link_libraries(
+    normal_motion_track_bank_test
+    PRIVATE
+        our_lio_core
+)
+
+add_test(
+    NAME normal_motion_track_bank_test
+    COMMAND normal_motion_track_bank_test
+)

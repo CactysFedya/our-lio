@@ -1,0 +1,356 @@
+#include "our_lio/motion/normal_motion_track_bank.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+void require(
+    const bool condition,
+    const char* message
+) {
+    if (!condition) {
+        std::cerr
+            << "FAILED: "
+            << message
+            << '\n';
+
+        std::exit(
+            EXIT_FAILURE
+        );
+    }
+}
+
+bool near(
+    const double a,
+    const double b,
+    const double eps = 1e-9
+) {
+    return
+        std::abs(a - b) <= eps;
+}
+
+our_lio::NormalMotionTrackObservation
+observation(
+    const int voxel_x,
+    const double x,
+    const std::uint64_t timestamp_ns
+) {
+    using namespace our_lio;
+
+    NormalMotionTrackObservation out;
+
+    out.key =
+        VoxelKey{
+            voxel_x,
+            0,
+            0
+        };
+
+    out.position =
+        Vec3(
+            x,
+            0.0,
+            0.0
+        );
+
+    out.normal =
+        Vec3::UnitX();
+
+    out.timestamp_ns =
+        timestamp_ns;
+
+    return out;
+}
+
+}  // namespace
+
+int main() {
+    using namespace our_lio;
+
+    NormalMotionTrackOptions options;
+
+    options.voxel_neighbor_radius = 1;
+
+    options.max_position_distance_m =
+        0.20;
+
+    options.minimum_normal_alignment =
+        0.95;
+
+    options.maximum_dt_s =
+        0.20;
+
+    options.maximum_missed_updates =
+        2;
+
+    options.velocity_alpha =
+        0.20;
+
+    options.innovation_alpha =
+        0.20;
+
+    NormalMotionTrackBank bank(
+        options
+    );
+
+    constexpr std::uint64_t dt_ns =
+        100000000ULL;
+
+    /*
+     * First observation creates a track.
+     */
+    auto result =
+        bank.update(
+            {
+                observation(
+                    0,
+                    0.00,
+                    1000000000ULL
+                )
+            },
+            1000000000ULL
+        );
+
+    require(
+        result.created == 1,
+        "first observation did not create track"
+    );
+
+    require(
+        bank.tracks().size() == 1,
+        "unexpected initial track count"
+    );
+
+    const std::uint64_t id =
+        bank.tracks()[0].id;
+
+    /*
+     * Same physical local surface moves +5 cm
+     * along its normal every 0.1 s:
+     *
+     *     v_n = +0.5 m/s
+     *
+     * while map association migrates:
+     *
+     *     voxel 0 -> voxel 1 -> voxel 2
+     */
+    result =
+        bank.update(
+            {
+                observation(
+                    1,
+                    0.05,
+                    1000000000ULL +
+                        dt_ns
+                )
+            },
+            1000000000ULL +
+                dt_ns
+        );
+
+    require(
+        result.matched == 1,
+        "neighbor voxel did not continue track"
+    );
+
+    require(
+        result.created == 0,
+        "neighbor migration created false track"
+    );
+
+    require(
+        bank.tracks().size() == 1,
+        "track split during first migration"
+    );
+
+    require(
+        bank.tracks()[0].id == id,
+        "track identity changed at voxel boundary"
+    );
+
+    require(
+        bank.tracks()[0].key.x == 1,
+        "track key did not migrate to voxel 1"
+    );
+
+    require(
+        near(
+            bank.tracks()[0]
+                .normal_velocity_mps,
+            0.5
+        ),
+        "wrong first normal velocity"
+    );
+
+    result =
+        bank.update(
+            {
+                observation(
+                    2,
+                    0.10,
+                    1000000000ULL +
+                        2 * dt_ns
+                )
+            },
+            1000000000ULL +
+                2 * dt_ns
+        );
+
+    require(
+        result.matched == 1,
+        "second neighbor voxel did not continue track"
+    );
+
+    require(
+        bank.tracks().size() == 1,
+        "track split during second migration"
+    );
+
+    require(
+        bank.tracks()[0].id == id,
+        "track identity changed at second boundary"
+    );
+
+    require(
+        bank.tracks()[0].key.x == 2,
+        "track key did not migrate to voxel 2"
+    );
+
+    require(
+        near(
+            bank.tracks()[0]
+                .normal_velocity_mps,
+            0.5
+        ),
+        "constant velocity estimate drifted"
+    );
+
+    require(
+        near(
+            bank.tracks()[0]
+                .mean_abs_velocity_innovation_mps,
+            0.0
+        ),
+        "predictable constant motion produced innovation"
+    );
+
+    /*
+     * Surprise:
+     *
+     * expected +5 cm,
+     * observed +15 cm.
+     */
+    result =
+        bank.update(
+            {
+                observation(
+                    3,
+                    0.25,
+                    1000000000ULL +
+                        3 * dt_ns
+                )
+            },
+            1000000000ULL +
+                3 * dt_ns
+        );
+
+    require(
+        result.matched == 1,
+        "surprising motion lost existing track"
+    );
+
+    require(
+        bank.tracks()[0]
+            .mean_abs_velocity_innovation_mps >
+        0.0,
+        "surprising motion produced no innovation"
+    );
+
+    const double innovation_after_surprise =
+        bank.tracks()[0]
+            .mean_abs_velocity_innovation_mps;
+
+    /*
+     * Motion becomes coherent again.
+     *
+     * Several observations follow the updated trend.
+     */
+    double x = 0.30;
+
+    for (int i = 4; i <= 10; ++i) {
+        const auto timestamp =
+            1000000000ULL +
+            static_cast<std::uint64_t>(i) *
+                dt_ns;
+
+        (void)bank.update(
+            {
+                observation(
+                    3,
+                    x,
+                    timestamp
+                )
+            },
+            timestamp
+        );
+
+        x += 0.05;
+    }
+
+    require(
+        bank.tracks().size() == 1,
+        "predictable motion fragmented track"
+    );
+
+    require(
+        bank.tracks()[0].id == id,
+        "predictable continuation changed identity"
+    );
+
+    require(
+        bank.tracks()[0]
+            .mean_abs_velocity_innovation_mps <
+        innovation_after_surprise,
+        "innovation did not recover after predictable motion"
+    );
+
+    /*
+     * A geometrically incompatible normal must NOT
+     * steal the active track.
+     */
+    NormalMotionTrackObservation incompatible =
+        observation(
+            3,
+            x,
+            2100000000ULL
+        );
+
+    incompatible.normal =
+        Vec3::UnitY();
+
+    result =
+        bank.update(
+            {
+                incompatible
+            },
+            2100000000ULL
+        );
+
+    require(
+        result.created == 1,
+        "normal gate accepted incompatible surface"
+    );
+
+    require(
+        bank.tracks().size() >= 2,
+        "incompatible observation did not create new identity"
+    );
+
+    std::cout
+        << "normal_motion_track_bank_test PASSED\n";
+
+    return EXIT_SUCCESS;
+}
