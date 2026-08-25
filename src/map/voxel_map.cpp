@@ -55,6 +55,15 @@ void SurfelEvidence::add(
         ) /
         sigma;
 
+    /*
+     * V2-A observer channel.
+     *
+     * Preserve sign independently from the frozen
+     * absolute normalized residual used by the HMM.
+     */
+    signed_residual_sum_m +=
+        residual_m;
+
     ++correspondences;
 }
 
@@ -66,6 +75,19 @@ SurfelEvidence::meanNormalizedResidual() const noexcept {
 
     return
         normalized_residual_sum /
+        static_cast<double>(
+            correspondences
+        );
+}
+
+double
+SurfelEvidence::meanSignedResidual() const noexcept {
+    if (correspondences == 0) {
+        return 0.0;
+    }
+
+    return
+        signed_residual_sum_m /
         static_cast<double>(
             correspondences
         );
@@ -869,6 +891,9 @@ void VoxelMap::finalize() {
         surfel.map_persistence_updates =
             voxel.map_persistence_updates;
 
+        surfel.normal_motion =
+            voxel.normal_motion;
+
         voxel.surfel =
             surfel;
     }
@@ -1114,7 +1139,8 @@ void VoxelMap::applyStabilityEvidence(
     const SurfelEvidenceAccumulator& evidence,
     const std::uint64_t scan_id,
     const TemporalStabilityOptions& options,
-    const MapPersistenceOptions& persistence_options
+    const MapPersistenceOptions& persistence_options,
+    const std::uint64_t reference_timestamp_ns
 ) {
     for (
         const auto& [
@@ -1163,6 +1189,137 @@ void VoxelMap::applyStabilityEvidence(
                 scan_id
         ) {
             continue;
+        }
+
+        /*
+         * ------------------------------------------------
+         * V2-A normal-motion observer
+         * ------------------------------------------------
+         *
+         * Observer only:
+         *
+         * - does NOT alter HMM probabilities;
+         * - does NOT change registration;
+         * - does NOT change map fusion;
+         * - does NOT change geometry.
+         *
+         * r_k is the scan-aggregated signed
+         * point-to-plane post-fit residual.
+         *
+         * The first observation initializes history.
+         * Later observations produce:
+         *
+         *   v_obs = (r_k - r_{k-1}) / dt
+         *
+         * followed by a simple recursive estimate.
+         */
+        if (reference_timestamp_ns != 0) {
+            NormalMotionState& motion =
+                voxel.normal_motion;
+
+            const double signed_residual_m =
+                observation.meanSignedResidual();
+
+            if (!motion.initialized) {
+                motion.last_signed_residual_m =
+                    signed_residual_m;
+
+                motion.last_timestamp_ns =
+                    reference_timestamp_ns;
+
+                motion.residual_updates =
+                    1;
+
+                motion.initialized =
+                    true;
+            } else if (
+                reference_timestamp_ns >
+                motion.last_timestamp_ns
+            ) {
+                const double dt_s =
+                    static_cast<double>(
+                        reference_timestamp_ns -
+                        motion.last_timestamp_ns
+                    ) *
+                    1e-9;
+
+                /*
+                 * Physical LiDAR scans are ~0.1 s
+                 * apart in our datasets.
+                 *
+                 * The wide upper bound only rejects
+                 * discontinuous/reset timestamps.
+                 */
+                if (
+                    dt_s > 1e-6 &&
+                    dt_s < 2.0
+                ) {
+                    const double velocity_observation =
+                        (
+                            signed_residual_m -
+                            motion.last_signed_residual_m
+                        ) /
+                        dt_s;
+
+                    if (
+                        std::isfinite(
+                            velocity_observation
+                        )
+                    ) {
+                        constexpr double kAlpha =
+                            0.20;
+
+                        motion
+                            .last_velocity_observation_mps =
+                            velocity_observation;
+
+                        if (
+                            motion.velocity_updates ==
+                            0
+                        ) {
+                            motion.normal_velocity_mps =
+                                velocity_observation;
+                        } else {
+                            const double innovation =
+                                velocity_observation -
+                                motion
+                                    .normal_velocity_mps;
+
+                            motion.normal_velocity_mps +=
+                                kAlpha *
+                                innovation;
+
+                            /*
+                             * EW variance of velocity
+                             * innovations.
+                             *
+                             * Still diagnostic only in
+                             * V2-A.
+                             */
+                            motion
+                                .normal_velocity_variance =
+                                (1.0 - kAlpha) *
+                                (
+                                    motion
+                                        .normal_velocity_variance +
+                                    kAlpha *
+                                        innovation *
+                                        innovation
+                                );
+                        }
+
+                        ++motion.velocity_updates;
+                    }
+                }
+
+                motion.last_signed_residual_m =
+                    signed_residual_m;
+
+                motion.last_timestamp_ns =
+                    reference_timestamp_ns;
+
+                ++motion.residual_updates;
+            }
         }
 
         TemporalStabilityModel model(
@@ -1232,6 +1389,9 @@ void VoxelMap::applyStabilityEvidence(
 
         voxel.surfel.map_persistence_updates =
             voxel.map_persistence_updates;
+
+        voxel.surfel.normal_motion =
+            voxel.normal_motion;
     }
 }
 

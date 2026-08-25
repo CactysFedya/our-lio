@@ -726,3 +726,37 @@ if(OUR_LIO_BUILD_ROS2)
 
 endif()
 
+
+
+add_executable(
+    normal_motion_evidence_test
+    tests/normal_motion_evidence_test.cpp
+)
+
+target_link_libraries(
+    normal_motion_evidence_test
+    PRIVATE
+    our_lio_core
+)
+
+add_test(
+    NAME normal_motion_evidence_test
+    COMMAND normal_motion_evidence_test
+)
+
+
+add_executable(
+    normal_motion_observer_test
+    tests/normal_motion_observer_test.cpp
+)
+
+target_link_libraries(
+    normal_motion_observer_test
+    PRIVATE
+    our_lio_core
+)
+
+add_test(
+    NAME normal_motion_observer_test
+    COMMAND normal_motion_observer_test
+)

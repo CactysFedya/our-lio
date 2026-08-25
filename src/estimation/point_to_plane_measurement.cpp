@@ -444,8 +444,42 @@ PointToPlaneMeasurement::collectStabilityEvidence(
         const Surfel& surfel =
             match->surfel;
 
+        /*
+         * V2-A requires a deterministic sign for the
+         * normal residual.
+         *
+         * Eigenvectors have arbitrary sign, so an
+         * otherwise unchanged surfel normal may flip
+         * between +n and -n after refinalization.
+         *
+         * Canonicalize only the temporal-evidence
+         * normal. Registration itself is untouched.
+         *
+         * The component with largest magnitude is
+         * forced positive.
+         */
+        Vec3 evidence_normal =
+            surfel.normal;
+
+        Eigen::Index dominant_axis = 0;
+
+        evidence_normal
+            .cwiseAbs()
+            .maxCoeff(
+                &dominant_axis
+            );
+
+        if (
+            evidence_normal[
+                dominant_axis
+            ] < 0.0
+        ) {
+            evidence_normal =
+                -evidence_normal;
+        }
+
         const double residual =
-            surfel.normal.dot(
+            evidence_normal.dot(
                 point_world -
                 surfel.mean
             );

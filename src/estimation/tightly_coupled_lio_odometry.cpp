@@ -257,7 +257,8 @@ TightlyCoupledLioOdometry::process(
             evidence,
             current_scan_id,
             options_.temporal_stability,
-            options_.map_persistence
+            options_.map_persistence,
+            reference_timestamp_ns
         );
 
     }

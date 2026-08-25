@@ -29,6 +29,50 @@ struct VoxelKeyHash {
     ) const noexcept;
 };
 
+/*
+ * Observer-only V2-A state.
+ *
+ * This state is NOT used by registration, HMM,
+ * map fusion or pose estimation.
+ *
+ * It estimates the signed motion of local geometry
+ * along the canonical surfel normal.
+ */
+struct NormalMotionState {
+    /*
+     * Mean signed point-to-plane residual observed
+     * during the latest physical LiDAR scan.
+     */
+    double last_signed_residual_m = 0.0;
+
+    /*
+     * Latest finite-difference velocity observation:
+     *
+     *   v_obs = (r_k - r_{k-1}) / dt
+     */
+    double last_velocity_observation_mps = 0.0;
+
+    /*
+     * Recursive estimate of surface normal velocity.
+     */
+    double normal_velocity_mps = 0.0;
+
+    /*
+     * Observer uncertainty only.
+     *
+     * V2-A does not feed this value back into LIO.
+     */
+    double normal_velocity_variance = 1.0;
+
+    std::uint64_t last_timestamp_ns = 0;
+
+    std::size_t residual_updates = 0;
+
+    std::size_t velocity_updates = 0;
+
+    bool initialized = false;
+};
+
 struct Surfel {
     Vec3 mean = Vec3::Zero();
 
@@ -70,6 +114,11 @@ struct Surfel {
     double map_persistence_trust = 1.0;
 
     std::size_t map_persistence_updates = 0;
+
+    /*
+     * Observer-only V2-A motion state.
+     */
+    NormalMotionState normal_motion;
 };
 
 struct SurfelMatch {
@@ -92,6 +141,14 @@ struct SurfelMatch {
 struct SurfelEvidence {
     double normalized_residual_sum = 0.0;
 
+    /*
+     * V2-A observer channel.
+     *
+     * Unlike normalized_residual_sum, this preserves
+     * point-to-plane residual sign.
+     */
+    double signed_residual_sum_m = 0.0;
+
     std::size_t correspondences = 0;
 
     void add(
@@ -101,6 +158,9 @@ struct SurfelEvidence {
 
     [[nodiscard]]
     double meanNormalizedResidual() const noexcept;
+
+    [[nodiscard]]
+    double meanSignedResidual() const noexcept;
 };
 
 class SurfelEvidenceAccumulator {
@@ -422,7 +482,8 @@ public:
         const SurfelEvidenceAccumulator& evidence,
         std::uint64_t scan_id,
         const TemporalStabilityOptions& options = {},
-        const MapPersistenceOptions& persistence_options = {}
+        const MapPersistenceOptions& persistence_options = {},
+        std::uint64_t reference_timestamp_ns = 0
     );
 
     /*
@@ -499,7 +560,15 @@ private:
         bool has_stability_scan = false;
 
         std::uint64_t last_stability_scan = 0;
-    };
+
+        /*
+         * Persistent V2-A observer state.
+         *
+         * This is copied into the exposed Surfel
+         * snapshot but does not affect geometry.
+         */
+        NormalMotionState normal_motion;
+};
 
     [[nodiscard]]
     VoxelKey keyFromPoint(
