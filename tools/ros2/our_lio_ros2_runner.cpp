@@ -416,6 +416,38 @@ public:
                 ""
             );
 
+        /*
+         * V2-A observer telemetry.
+         *
+         * Empty path keeps the observer completely
+         * silent and adds no per-scan snapshot cost.
+         */
+        normal_motion_path_ =
+            declare_parameter<std::string>(
+                "normal_motion_csv",
+                ""
+            );
+
+        normal_motion_surfels_path_ =
+            declare_parameter<std::string>(
+                "normal_motion_surfels_csv",
+                ""
+            );
+
+        const std::int64_t configured_motion_interval =
+            declare_parameter<std::int64_t>(
+                "normal_motion_surfels_every_n_scans",
+                5
+            );
+
+        normal_motion_surfels_every_n_scans_ =
+            static_cast<std::size_t>(
+                std::max<std::int64_t>(
+                    1,
+                    configured_motion_interval
+                )
+            );
+
         imu_init_seconds_ =
             declare_parameter<double>(
                 "imu_init_seconds",
@@ -704,6 +736,18 @@ private:
             trajectory_path_
         );
 
+        if (!normal_motion_path_.empty()) {
+            prepare_parent(
+                normal_motion_path_
+            );
+        }
+
+        if (!normal_motion_surfels_path_.empty()) {
+            prepare_parent(
+                normal_motion_surfels_path_
+            );
+        }
+
         diagnostics_.open(
             diagnostics_path_,
             std::ios::out |
@@ -715,6 +759,22 @@ private:
             std::ios::out |
             std::ios::trunc
         );
+
+        if (!normal_motion_path_.empty()) {
+            normal_motion_.open(
+                normal_motion_path_,
+                std::ios::out |
+                std::ios::trunc
+            );
+        }
+
+        if (!normal_motion_surfels_path_.empty()) {
+            normal_motion_surfels_.open(
+                normal_motion_surfels_path_,
+                std::ios::out |
+                std::ios::trunc
+            );
+        }
 
         if (!diagnostics_) {
             throw std::runtime_error(
@@ -728,6 +788,89 @@ private:
                 "Cannot open trajectory file: " +
                 trajectory_path_
             );
+        }
+
+        if (
+            !normal_motion_path_.empty() &&
+            !normal_motion_
+        ) {
+            throw std::runtime_error(
+                "Cannot open normal-motion CSV: " +
+                normal_motion_path_
+            );
+        }
+
+        if (
+            !normal_motion_surfels_path_.empty() &&
+            !normal_motion_surfels_
+        ) {
+            throw std::runtime_error(
+                "Cannot open per-surfel normal-motion CSV: " +
+                normal_motion_surfels_path_
+            );
+        }
+
+        if (normal_motion_surfels_) {
+            normal_motion_surfels_
+                << "timestamp_ns,"
+                << "scan_index,"
+                << "voxel_x,"
+                << "voxel_y,"
+                << "voxel_z,"
+                << "mean_x,"
+                << "mean_y,"
+                << "mean_z,"
+                << "normal_x,"
+                << "normal_y,"
+                << "normal_z,"
+                << "last_signed_residual_m,"
+                << "last_velocity_observation_mps,"
+                << "normal_velocity_mps,"
+                << "normal_velocity_variance,"
+                << "residual_updates,"
+                << "velocity_updates,"
+                << "p_persistent,"
+                << "p_transient,"
+                << "p_dynamic,"
+                << "stability_updates,"
+                << "map_persistence_trust"
+                << '\n';
+
+            normal_motion_surfels_
+                << std::setprecision(17);
+
+            normal_motion_surfels_.flush();
+        }
+
+        if (normal_motion_) {
+            normal_motion_
+                << "timestamp_ns,"
+                << "scan_index,"
+                << "motion_surfels,"
+                << "velocity_trained_surfels,"
+                << "classified_surfels,"
+                << "mean_vn_mps,"
+                << "mean_abs_vn_mps,"
+                << "median_abs_vn_mps,"
+                << "p95_abs_vn_mps,"
+                << "max_abs_vn_mps,"
+                << "mean_velocity_variance,"
+                << "median_velocity_variance,"
+                << "persistent_count,"
+                << "persistent_mean_abs_vn_mps,"
+                << "persistent_mean_variance,"
+                << "transient_count,"
+                << "transient_mean_abs_vn_mps,"
+                << "transient_mean_variance,"
+                << "dynamic_count,"
+                << "dynamic_mean_abs_vn_mps,"
+                << "dynamic_mean_variance"
+                << '\n';
+
+            normal_motion_
+                << std::setprecision(17);
+
+            normal_motion_.flush();
         }
 
         diagnostics_
@@ -1758,6 +1901,14 @@ private:
         );
 
 
+        writeNormalMotionTelemetry(
+            previous_reference_ns_
+        );
+
+        writeNormalMotionSurfelTelemetry(
+            previous_reference_ns_
+        );
+
         publishMapLayers(
             previous_reference_ns_
         );
@@ -2425,6 +2576,446 @@ private:
         diagnostics_.flush();
     }
 
+    void writeNormalMotionSurfelTelemetry(
+        const std::uint64_t timestamp_ns
+    ) {
+        if (!normal_motion_surfels_) {
+            return;
+        }
+
+        if (
+            successful_scans_ %
+                normal_motion_surfels_every_n_scans_ !=
+            0
+        ) {
+            return;
+        }
+
+        const auto snapshot =
+            odometry_
+                ->map()
+                .surfelEntriesSnapshot();
+
+        for (const auto& entry : snapshot) {
+            const auto& surfel =
+                entry.surfel;
+
+            const auto& motion =
+                surfel.normal_motion;
+
+            /*
+             * Need at least two temporal residual
+             * observations before a velocity exists.
+             */
+            if (motion.velocity_updates == 0) {
+                continue;
+            }
+
+            if (
+                !std::isfinite(
+                    motion.normal_velocity_mps
+                ) ||
+                !std::isfinite(
+                    motion.normal_velocity_variance
+                )
+            ) {
+                continue;
+            }
+
+            normal_motion_surfels_
+                << timestamp_ns
+                << ','
+                << successful_scans_
+                << ','
+                << entry.key.x
+                << ','
+                << entry.key.y
+                << ','
+                << entry.key.z
+                << ','
+                << surfel.mean.x()
+                << ','
+                << surfel.mean.y()
+                << ','
+                << surfel.mean.z()
+                << ','
+                << surfel.normal.x()
+                << ','
+                << surfel.normal.y()
+                << ','
+                << surfel.normal.z()
+                << ','
+                << motion.last_signed_residual_m
+                << ','
+                << motion.last_velocity_observation_mps
+                << ','
+                << motion.normal_velocity_mps
+                << ','
+                << motion.normal_velocity_variance
+                << ','
+                << motion.residual_updates
+                << ','
+                << motion.velocity_updates
+                << ','
+                << surfel.stability.persistent
+                << ','
+                << surfel.stability.transient
+                << ','
+                << surfel.stability.dynamic
+                << ','
+                << surfel.stability_updates
+                << ','
+                << surfel.map_persistence_trust
+                << '\n';
+        }
+
+        normal_motion_surfels_.flush();
+    }
+
+    void writeNormalMotionTelemetry(
+        const std::uint64_t timestamp_ns
+    ) {
+        /*
+         * V2-A is observer-only.
+         *
+         * This function executes only AFTER the core
+         * process() call completed successfully.
+         *
+         * It therefore cannot affect the current
+         * ESKF correction or map update.
+         */
+        if (!normal_motion_) {
+            return;
+        }
+
+        const auto snapshot =
+            odometry_
+                ->map()
+                .surfelSnapshot();
+
+        struct ClassStats {
+            std::size_t count = 0;
+
+            double abs_velocity_sum = 0.0;
+
+            double variance_sum = 0.0;
+
+            void add(
+                const double abs_velocity,
+                const double variance
+            ) {
+                ++count;
+
+                abs_velocity_sum +=
+                    abs_velocity;
+
+                variance_sum +=
+                    variance;
+            }
+
+            [[nodiscard]]
+            double meanAbsVelocity() const {
+                return
+                    count > 0
+                        ? abs_velocity_sum /
+                            static_cast<double>(
+                                count
+                            )
+                        : 0.0;
+            }
+
+            [[nodiscard]]
+            double meanVariance() const {
+                return
+                    count > 0
+                        ? variance_sum /
+                            static_cast<double>(
+                                count
+                            )
+                        : 0.0;
+            }
+        };
+
+        std::size_t motion_surfels = 0;
+
+        std::size_t velocity_trained_surfels = 0;
+
+        std::size_t classified_surfels = 0;
+
+        double velocity_sum = 0.0;
+
+        double abs_velocity_sum = 0.0;
+
+        double variance_sum = 0.0;
+
+        double max_abs_velocity = 0.0;
+
+        std::vector<double> abs_velocities;
+
+        std::vector<double> variances;
+
+        abs_velocities.reserve(
+            snapshot.size()
+        );
+
+        variances.reserve(
+            snapshot.size()
+        );
+
+        ClassStats persistent;
+
+        ClassStats transient;
+
+        ClassStats dynamic;
+
+        for (const auto& surfel : snapshot) {
+            const auto& motion =
+                surfel.normal_motion;
+
+            if (!motion.initialized) {
+                continue;
+            }
+
+            ++motion_surfels;
+
+            /*
+             * The first residual observation has no
+             * temporal derivative yet.
+             */
+            if (motion.velocity_updates == 0) {
+                continue;
+            }
+
+            const double velocity =
+                motion.normal_velocity_mps;
+
+            const double variance =
+                motion.normal_velocity_variance;
+
+            if (
+                !std::isfinite(velocity) ||
+                !std::isfinite(variance)
+            ) {
+                continue;
+            }
+
+            ++velocity_trained_surfels;
+
+            const double abs_velocity =
+                std::abs(
+                    velocity
+                );
+
+            velocity_sum +=
+                velocity;
+
+            abs_velocity_sum +=
+                abs_velocity;
+
+            variance_sum +=
+                variance;
+
+            max_abs_velocity =
+                std::max(
+                    max_abs_velocity,
+                    abs_velocity
+                );
+
+            abs_velocities.push_back(
+                abs_velocity
+            );
+
+            variances.push_back(
+                variance
+            );
+
+            /*
+             * Classification is diagnostic only.
+             *
+             * Avoid classifying fresh surfels whose
+             * P/P/T/D posterior has not received the
+             * normal three temporal updates yet.
+             */
+            if (surfel.stability_updates < 3) {
+                continue;
+            }
+
+            ++classified_surfels;
+
+            const auto& stability =
+                surfel.stability;
+
+            if (
+                stability.persistent >=
+                    stability.transient &&
+                stability.persistent >=
+                    stability.dynamic
+            ) {
+                persistent.add(
+                    abs_velocity,
+                    variance
+                );
+            } else if (
+                stability.transient >=
+                    stability.dynamic
+            ) {
+                transient.add(
+                    abs_velocity,
+                    variance
+                );
+            } else {
+                dynamic.add(
+                    abs_velocity,
+                    variance
+                );
+            }
+        }
+
+        const auto percentile =
+            [](
+                std::vector<double> values,
+                const double q
+            ) -> double {
+                if (values.empty()) {
+                    return 0.0;
+                }
+
+                std::sort(
+                    values.begin(),
+                    values.end()
+                );
+
+                const double position =
+                    std::clamp(
+                        q,
+                        0.0,
+                        1.0
+                    ) *
+                    static_cast<double>(
+                        values.size() - 1
+                    );
+
+                const std::size_t lower =
+                    static_cast<std::size_t>(
+                        std::floor(
+                            position
+                        )
+                    );
+
+                const std::size_t upper =
+                    static_cast<std::size_t>(
+                        std::ceil(
+                            position
+                        )
+                    );
+
+                if (lower == upper) {
+                    return values[lower];
+                }
+
+                const double alpha =
+                    position -
+                    static_cast<double>(
+                        lower
+                    );
+
+                return
+                    values[lower] *
+                        (1.0 - alpha) +
+                    values[upper] *
+                        alpha;
+            };
+
+        const double denominator =
+            velocity_trained_surfels > 0
+                ? static_cast<double>(
+                    velocity_trained_surfels
+                )
+                : 1.0;
+
+        const double mean_velocity =
+            velocity_trained_surfels > 0
+                ? velocity_sum /
+                    denominator
+                : 0.0;
+
+        const double mean_abs_velocity =
+            velocity_trained_surfels > 0
+                ? abs_velocity_sum /
+                    denominator
+                : 0.0;
+
+        const double mean_variance =
+            velocity_trained_surfels > 0
+                ? variance_sum /
+                    denominator
+                : 0.0;
+
+        const double median_abs_velocity =
+            percentile(
+                abs_velocities,
+                0.50
+            );
+
+        const double p95_abs_velocity =
+            percentile(
+                abs_velocities,
+                0.95
+            );
+
+        const double median_variance =
+            percentile(
+                variances,
+                0.50
+            );
+
+        normal_motion_
+            << timestamp_ns
+            << ','
+            << successful_scans_
+            << ','
+            << motion_surfels
+            << ','
+            << velocity_trained_surfels
+            << ','
+            << classified_surfels
+            << ','
+            << mean_velocity
+            << ','
+            << mean_abs_velocity
+            << ','
+            << median_abs_velocity
+            << ','
+            << p95_abs_velocity
+            << ','
+            << max_abs_velocity
+            << ','
+            << mean_variance
+            << ','
+            << median_variance
+            << ','
+            << persistent.count
+            << ','
+            << persistent.meanAbsVelocity()
+            << ','
+            << persistent.meanVariance()
+            << ','
+            << transient.count
+            << ','
+            << transient.meanAbsVelocity()
+            << ','
+            << transient.meanVariance()
+            << ','
+            << dynamic.count
+            << ','
+            << dynamic.meanAbsVelocity()
+            << ','
+            << dynamic.meanVariance()
+            << '\n';
+
+        normal_motion_.flush();
+    }
+
     void pruneImuBuffer() {
         if (
             !odometry_->initialized() ||
@@ -2667,9 +3258,15 @@ private:
     std::string diagnostics_path_;
     std::string trajectory_path_;
     std::string final_map_path_;
+    std::string normal_motion_path_;
+    std::string normal_motion_surfels_path_;
 
     std::ofstream diagnostics_;
     std::ofstream trajectory_;
+    std::ofstream normal_motion_;
+    std::ofstream normal_motion_surfels_;
+
+    std::size_t normal_motion_surfels_every_n_scans_ = 5;
 
     std::size_t processed_scans_ =
         0;
