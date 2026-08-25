@@ -448,6 +448,32 @@ public:
                 )
             );
 
+        normal_motion_tracks_enabled_ =
+            declare_parameter<bool>(
+                "normal_motion_tracks_enabled",
+                false
+            );
+
+        normal_motion_tracks_path_ =
+            declare_parameter<std::string>(
+                "normal_motion_tracks_csv",
+                ""
+            );
+
+        const std::int64_t configured_track_interval =
+            declare_parameter<std::int64_t>(
+                "normal_motion_tracks_every_n_scans",
+                5
+            );
+
+        normal_motion_tracks_every_n_scans_ =
+            static_cast<std::size_t>(
+                std::max<std::int64_t>(
+                    1,
+                    configured_track_interval
+                )
+            );
+
         imu_init_seconds_ =
             declare_parameter<double>(
                 "imu_init_seconds",
@@ -499,11 +525,26 @@ public:
          * The algorithm must be materialized only after the
          * profile parameter has been declared and validated.
          */
+        auto lio_options =
+            makeProfileOptions(
+                stability_profile_
+            );
+
+        /*
+         * V2-A.2 remains observer-only.
+         *
+         * This switch only enables the independent
+         * motion-track bank. It does not alter
+         * registration, HMM or map fusion.
+         */
+        lio_options.update_normal_motion_tracks =
+            normal_motion_tracks_enabled_;
+
         odometry_ =
             std::make_unique<
                 TightlyCoupledLioOdometry
             >(
-                makeProfileOptions(stability_profile_)
+                lio_options
             );
 
         reliable_input_ =
@@ -748,6 +789,12 @@ private:
             );
         }
 
+        if (!normal_motion_tracks_path_.empty()) {
+            prepare_parent(
+                normal_motion_tracks_path_
+            );
+        }
+
         diagnostics_.open(
             diagnostics_path_,
             std::ios::out |
@@ -771,6 +818,14 @@ private:
         if (!normal_motion_surfels_path_.empty()) {
             normal_motion_surfels_.open(
                 normal_motion_surfels_path_,
+                std::ios::out |
+                std::ios::trunc
+            );
+        }
+
+        if (!normal_motion_tracks_path_.empty()) {
+            normal_motion_tracks_.open(
+                normal_motion_tracks_path_,
                 std::ios::out |
                 std::ios::trunc
             );
@@ -840,6 +895,50 @@ private:
                 << std::setprecision(17);
 
             normal_motion_surfels_.flush();
+        }
+
+        if (
+            !normal_motion_tracks_path_.empty() &&
+            !normal_motion_tracks_
+        ) {
+            throw std::runtime_error(
+                "Cannot open normal-motion track CSV: " +
+                normal_motion_tracks_path_
+            );
+        }
+
+        if (normal_motion_tracks_) {
+            normal_motion_tracks_
+                << "timestamp_ns,"
+                << "scan_index,"
+                << "track_id,"
+                << "voxel_x,"
+                << "voxel_y,"
+                << "voxel_z,"
+                << "position_x,"
+                << "position_y,"
+                << "position_z,"
+                << "normal_x,"
+                << "normal_y,"
+                << "normal_z,"
+                << "velocity_observation_mps,"
+                << "normal_velocity_mps,"
+                << "mean_abs_innovation_mps,"
+                << "age_updates,"
+                << "velocity_updates,"
+                << "missed_updates,"
+                << "has_map_surfel,"
+                << "p_persistent,"
+                << "p_transient,"
+                << "p_dynamic,"
+                << "stability_updates,"
+                << "map_persistence_trust"
+                << '\n';
+
+            normal_motion_tracks_
+                << std::setprecision(17);
+
+            normal_motion_tracks_.flush();
         }
 
         if (normal_motion_) {
@@ -1909,6 +2008,10 @@ private:
             previous_reference_ns_
         );
 
+        writeNormalMotionTrackTelemetry(
+            previous_reference_ns_
+        );
+
         publishMapLayers(
             previous_reference_ns_
         );
@@ -2574,6 +2677,135 @@ private:
             << '\n';
 
         diagnostics_.flush();
+    }
+
+    void writeNormalMotionTrackTelemetry(
+        const std::uint64_t timestamp_ns
+    ) {
+        if (!normal_motion_tracks_) {
+            return;
+        }
+
+        if (
+            successful_scans_ %
+                normal_motion_tracks_every_n_scans_ !=
+            0
+        ) {
+            return;
+        }
+
+        const auto& tracks =
+            odometry_
+                ->normalMotionTracks()
+                .tracks();
+
+        for (const auto& track : tracks) {
+            /*
+             * A one-sample track has no motion
+             * observation yet.
+             */
+            if (!track.velocity_initialized) {
+                continue;
+            }
+
+            if (
+                !std::isfinite(
+                    track.normal_velocity_mps
+                ) ||
+                !std::isfinite(
+                    track
+                        .mean_abs_velocity_innovation_mps
+                )
+            ) {
+                continue;
+            }
+
+            const auto surfel =
+                odometry_
+                    ->map()
+                    .findSurfel(
+                        track.key
+                    );
+
+            const bool has_map_surfel =
+                surfel.has_value() &&
+                surfel->valid;
+
+            double p_persistent = 0.0;
+            double p_transient = 0.0;
+            double p_dynamic = 0.0;
+            std::size_t stability_updates = 0;
+            double map_persistence_trust = 0.0;
+
+            if (has_map_surfel) {
+                p_persistent =
+                    surfel->stability.persistent;
+
+                p_transient =
+                    surfel->stability.transient;
+
+                p_dynamic =
+                    surfel->stability.dynamic;
+
+                stability_updates =
+                    surfel->stability_updates;
+
+                map_persistence_trust =
+                    surfel->map_persistence_trust;
+            }
+
+            normal_motion_tracks_
+                << timestamp_ns
+                << ','
+                << successful_scans_
+                << ','
+                << track.id
+                << ','
+                << track.key.x
+                << ','
+                << track.key.y
+                << ','
+                << track.key.z
+                << ','
+                << track.position.x()
+                << ','
+                << track.position.y()
+                << ','
+                << track.position.z()
+                << ','
+                << track.normal.x()
+                << ','
+                << track.normal.y()
+                << ','
+                << track.normal.z()
+                << ','
+                << track.last_velocity_observation_mps
+                << ','
+                << track.normal_velocity_mps
+                << ','
+                << track.mean_abs_velocity_innovation_mps
+                << ','
+                << track.age_updates
+                << ','
+                << track.velocity_updates
+                << ','
+                << track.missed_updates
+                << ','
+                << (has_map_surfel ? 1 : 0)
+                << ','
+                << p_persistent
+                << ','
+                << p_transient
+                << ','
+                << p_dynamic
+                << ','
+                << stability_updates
+                << ','
+                << map_persistence_trust
+                << '\n';
+        }
+
+        normal_motion_tracks_.flush();
     }
 
     void writeNormalMotionSurfelTelemetry(
@@ -3260,13 +3492,19 @@ private:
     std::string final_map_path_;
     std::string normal_motion_path_;
     std::string normal_motion_surfels_path_;
+    std::string normal_motion_tracks_path_;
 
     std::ofstream diagnostics_;
     std::ofstream trajectory_;
     std::ofstream normal_motion_;
     std::ofstream normal_motion_surfels_;
+    std::ofstream normal_motion_tracks_;
 
     std::size_t normal_motion_surfels_every_n_scans_ = 5;
+
+    bool normal_motion_tracks_enabled_ = false;
+
+    std::size_t normal_motion_tracks_every_n_scans_ = 5;
 
     std::size_t processed_scans_ =
         0;
