@@ -401,6 +401,17 @@ struct MapFusionResult {
     double mean_geometry_weight = 0.0;
 };
 
+
+/*
+ * Read-only map element with stable voxel identity.
+ *
+ * Intended for diagnostics / analysis only.
+ */
+struct SurfelSnapshotEntry {
+    VoxelKey key;
+    Surfel surfel;
+};
+
 class VoxelMap {
 public:
     explicit VoxelMap(
@@ -508,6 +519,15 @@ public:
      */
     [[nodiscard]]
     std::vector<Surfel> surfelSnapshot() const;
+
+    /*
+     * Same finalized surfels as surfelSnapshot(),
+     * but preserving their stable voxel identity.
+     */
+    [[nodiscard]]
+    std::vector<SurfelSnapshotEntry>
+    surfelEntriesSnapshot() const;
+
 
     [[nodiscard]]
     std::size_t voxelCount() const noexcept;

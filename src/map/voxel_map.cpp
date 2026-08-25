@@ -1519,6 +1519,32 @@ VoxelMap::surfelSnapshot() const {
     return snapshot;
 }
 
+
+std::vector<SurfelSnapshotEntry>
+VoxelMap::surfelEntriesSnapshot() const {
+
+    std::vector<SurfelSnapshotEntry> snapshot;
+
+    snapshot.reserve(
+        voxels_.size()
+    );
+
+    for (const auto& [key, voxel] : voxels_) {
+        if (!voxel.surfel.valid) {
+            continue;
+        }
+
+        snapshot.push_back(
+            SurfelSnapshotEntry{
+                .key = key,
+                .surfel = voxel.surfel
+            }
+        );
+    }
+
+    return snapshot;
+}
+
 std::size_t
 VoxelMap::voxelCount() const noexcept {
     return voxels_.size();

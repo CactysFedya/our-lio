@@ -760,3 +760,20 @@ add_test(
     NAME normal_motion_observer_test
     COMMAND normal_motion_observer_test
 )
+
+
+add_executable(
+    surfel_entries_snapshot_test
+    tests/surfel_entries_snapshot_test.cpp
+)
+
+target_link_libraries(
+    surfel_entries_snapshot_test
+    PRIVATE
+    our_lio_core
+)
+
+add_test(
+    NAME surfel_entries_snapshot_test
+    COMMAND surfel_entries_snapshot_test
+)
