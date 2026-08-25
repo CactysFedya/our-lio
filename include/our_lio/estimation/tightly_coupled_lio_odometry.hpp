@@ -5,6 +5,7 @@
 #include "our_lio/estimation/point_to_plane_measurement.hpp"
 #include "our_lio/lidar/deskewer.hpp"
 #include "our_lio/map/voxel_map.hpp"
+#include "our_lio/motion/normal_motion_track_bank.hpp"
 #include "our_lio/motion/pose_history.hpp"
 
 #include <cstddef>
@@ -35,6 +36,18 @@ struct TightlyCoupledLioOptions {
     bool update_temporal_stability = false;
 
     TemporalStabilityOptions temporal_stability;
+
+    /*
+     * V2-A.2 observer-only migrating motion tracks.
+     *
+     * Completely independent from whether the track
+     * state is ever used by registration.
+     *
+     * false preserves all existing behavior.
+     */
+    bool update_normal_motion_tracks = false;
+
+    NormalMotionTrackOptions normal_motion_tracks;
 
     /*
      * Slow-timescale confidence policy for
@@ -83,6 +96,19 @@ struct TightlyCoupledLioResult {
     std::size_t map_voxels = 0;
 
     std::size_t stability_evidence_voxels = 0;
+
+    /*
+     * V2-A.2 observer-only diagnostics.
+     */
+    std::size_t normal_motion_track_observations = 0;
+
+    std::size_t normal_motion_track_matched = 0;
+
+    std::size_t normal_motion_track_created = 0;
+
+    std::size_t normal_motion_track_expired = 0;
+
+    std::size_t normal_motion_track_active = 0;
 
     std::size_t map_update_accepted_points = 0;
 
@@ -137,6 +163,10 @@ public:
     const VoxelMap& map() const noexcept;
 
     [[nodiscard]]
+    const NormalMotionTrackBank&
+    normalMotionTracks() const noexcept;
+
+    [[nodiscard]]
     bool initialized() const noexcept;
 
 private:
@@ -149,6 +179,13 @@ private:
     TightlyCoupledLioOptions options_;
 
     VoxelMap map_;
+
+    /*
+     * Separate from persistent map identity.
+     *
+     * Observer-only in V2-A.2.
+     */
+    NormalMotionTrackBank normal_motion_tracks_;
 
     ImuState state_;
 

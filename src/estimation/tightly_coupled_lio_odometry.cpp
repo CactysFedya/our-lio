@@ -2,11 +2,41 @@
 
 namespace our_lio {
 
+namespace {
+
+Vec3 canonicalMotionNormal(
+    Vec3 normal
+) {
+    Eigen::Index dominant_axis = 0;
+
+    normal
+        .cwiseAbs()
+        .maxCoeff(
+            &dominant_axis
+        );
+
+    if (
+        normal[
+            dominant_axis
+        ] < 0.0
+    ) {
+        normal =
+            -normal;
+    }
+
+    return normal;
+}
+
+}  // namespace
+
 TightlyCoupledLioOdometry::TightlyCoupledLioOdometry(
     TightlyCoupledLioOptions options
 )
     : options_(options),
       map_(options.voxel_size),
+      normal_motion_tracks_(
+          options.normal_motion_tracks
+      ),
       covariance_(options.initial_covariance) {}
 
 PointCloud
@@ -45,6 +75,8 @@ TightlyCoupledLioOdometry::initialize(
     const ImuState& initial_state
 ) {
     map_.clear();
+
+    normal_motion_tracks_.clear();
 
     state_ =
         initial_state;
@@ -238,8 +270,14 @@ TightlyCoupledLioOdometry::process(
     const std::uint64_t current_scan_id =
         next_stability_scan_id_;
 
+    /*
+     * Collect the expensive post-fit correspondence
+     * evidence only once, then feed independent
+     * temporal consumers from that exact evidence.
+     */
     if (
-        options_.update_temporal_stability
+        options_.update_temporal_stability ||
+        options_.update_normal_motion_tracks
     ) {
         const SurfelEvidenceAccumulator evidence =
             PointToPlaneMeasurement::
@@ -253,14 +291,134 @@ TightlyCoupledLioOdometry::process(
         result.stability_evidence_voxels =
             evidence.size();
 
-        map_.applyStabilityEvidence(
-            evidence,
-            current_scan_id,
-            options_.temporal_stability,
-            options_.map_persistence,
-            reference_timestamp_ns
-        );
+        /*
+         * ------------------------------------------------
+         * V2-A.2 migrating normal-motion tracks
+         * ------------------------------------------------
+         *
+         * Observer only.
+         *
+         * It uses the map geometry and corrected
+         * post-fit residual BEFORE this physical scan
+         * modifies either HMM state or map geometry.
+         *
+         * Motion identity therefore remains separate
+         * from VoxelKey/map identity.
+         */
+        if (
+            options_.update_normal_motion_tracks
+        ) {
+            std::vector<
+                NormalMotionTrackObservation
+            > observations;
 
+            observations.reserve(
+                evidence.size()
+            );
+
+            for (
+                const auto& [
+                    key,
+                    observation
+                ] :
+                evidence.entries()
+            ) {
+                if (
+                    observation.correspondences ==
+                    0
+                ) {
+                    continue;
+                }
+
+                const auto surfel =
+                    map_.findSurfel(
+                        key
+                    );
+
+                if (
+                    !surfel.has_value() ||
+                    !surfel->valid
+                ) {
+                    continue;
+                }
+
+                const Vec3 normal =
+                    canonicalMotionNormal(
+                        surfel->normal
+                    );
+
+                /*
+                 * Point-to-plane observable surface
+                 * proxy:
+                 *
+                 *     p_obs = mu + n * mean(r)
+                 *
+                 * It deliberately models only motion
+                 * along the observable surfel normal.
+                 */
+                const Vec3 observed_position =
+                    surfel->mean +
+                    normal *
+                    observation
+                        .meanSignedResidual();
+
+                NormalMotionTrackObservation
+                    track_observation;
+
+                track_observation.key =
+                    key;
+
+                track_observation.position =
+                    observed_position;
+
+                track_observation.normal =
+                    normal;
+
+                track_observation.timestamp_ns =
+                    reference_timestamp_ns;
+
+                observations.push_back(
+                    track_observation
+                );
+            }
+
+            const auto track_result =
+                normal_motion_tracks_.update(
+                    observations,
+                    reference_timestamp_ns
+                );
+
+            result.normal_motion_track_observations =
+                track_result.observations;
+
+            result.normal_motion_track_matched =
+                track_result.matched;
+
+            result.normal_motion_track_created =
+                track_result.created;
+
+            result.normal_motion_track_expired =
+                track_result.expired;
+
+            result.normal_motion_track_active =
+                track_result.active;
+        }
+
+        /*
+         * Historical P/T/D state remains a completely
+         * separate consumer of the same evidence.
+         */
+        if (
+            options_.update_temporal_stability
+        ) {
+            map_.applyStabilityEvidence(
+                evidence,
+                current_scan_id,
+                options_.temporal_stability,
+                options_.map_persistence,
+                reference_timestamp_ns
+            );
+        }
     }
 
     /*
@@ -376,6 +534,12 @@ TightlyCoupledLioOdometry::covariance() const noexcept {
 const VoxelMap&
 TightlyCoupledLioOdometry::map() const noexcept {
     return map_;
+}
+
+const NormalMotionTrackBank&
+TightlyCoupledLioOdometry::
+normalMotionTracks() const noexcept {
+    return normal_motion_tracks_;
 }
 
 bool
