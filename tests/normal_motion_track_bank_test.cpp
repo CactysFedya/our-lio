@@ -318,6 +318,114 @@ int main() {
     );
 
     /*
+     * ------------------------------------------------
+     * Association must NOT use estimated velocity
+     * ------------------------------------------------
+     *
+     * Build a separate track with a high estimated
+     * velocity.
+     *
+     * Its next observation is close to the
+     * velocity-predicted position, but farther than the
+     * spatial gate from the last observed position.
+     *
+     * V2-A.2 validation requires a NEW track here.
+     * Otherwise association would be conditioned on
+     * the same velocity whose predictability we later
+     * evaluate.
+     */
+    NormalMotionTrackOptions blind_options;
+
+    blind_options.voxel_neighbor_radius =
+        1;
+
+    blind_options.max_position_distance_m =
+        0.15;
+
+    blind_options.minimum_normal_alignment =
+        0.95;
+
+    blind_options.maximum_dt_s =
+        0.20;
+
+    NormalMotionTrackBank blind_bank(
+        blind_options
+    );
+
+    (void)blind_bank.update(
+        {
+            observation(
+                0,
+                0.00,
+                3000000000ULL
+            )
+        },
+        3000000000ULL
+    );
+
+    /*
+     * 0.10 m / 0.10 s = 1.0 m/s.
+     */
+    auto blind_result =
+        blind_bank.update(
+            {
+                observation(
+                    0,
+                    0.10,
+                    3100000000ULL
+                )
+            },
+            3100000000ULL
+        );
+
+    require(
+        blind_result.matched == 1,
+        "velocity setup did not continue track"
+    );
+
+    require(
+        blind_bank.tracks().size() == 1,
+        "velocity setup fragmented track"
+    );
+
+    /*
+     * Estimated prediction would be around x=0.20.
+     *
+     * Observation x=0.26:
+     *
+     * distance from predicted ~= 0.06 m  -> would match
+     *
+     * distance from last observation =
+     *     0.16 m
+     *     >
+     *     0.15 m spatial gate
+     *
+     * Therefore velocity-blind association MUST reject
+     * continuation and create a new identity.
+     */
+    blind_result =
+        blind_bank.update(
+            {
+                observation(
+                    0,
+                    0.26,
+                    3200000000ULL
+                )
+            },
+            3200000000ULL
+        );
+
+    require(
+        blind_result.matched == 0,
+        "association used motion prediction"
+    );
+
+    require(
+        blind_result.created == 1,
+        "velocity-blind gate did not create new track"
+    );
+
+    /*
      * A geometrically incompatible normal must NOT
      * steal the active track.
      */

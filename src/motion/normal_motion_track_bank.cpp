@@ -277,17 +277,32 @@ NormalMotionTrackBank::update(
                                 -aligned_normal;
                         }
 
-                        Vec3 predicted_position =
+                        /*
+                         * V2-A.2 validation rule:
+                         *
+                         * Association MUST remain
+                         * independent from the motion
+                         * estimate being evaluated.
+                         *
+                         * Do not predict position using
+                         * normal_velocity_mps here.
+                         *
+                         * Otherwise:
+                         *
+                         *   estimated velocity
+                         *       -> association
+                         *       -> observation
+                         *       -> estimated velocity
+                         *
+                         * would make predictability
+                         * validation circular.
+                         *
+                         * Motion is observed only AFTER
+                         * a geometry/time association
+                         * has been established.
+                         */
+                        const Vec3 predicted_position =
                             track.position;
-
-                        if (
-                            track.velocity_initialized
-                        ) {
-                            predicted_position +=
-                                track.normal *
-                                track.normal_velocity_mps *
-                                dt_s;
-                        }
 
                         const double position_error =
                             (
