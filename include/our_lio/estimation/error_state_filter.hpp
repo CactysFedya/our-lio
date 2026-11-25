@@ -27,6 +27,13 @@ struct EskfNoise {
     double accel_bias_random_walk = 1e-3;
 };
 
+// Правая ошибка вращения; положение и скорость аддитивны в мировой системе.
+enum class CorrectionStatus {
+    accepted, not_attempted, deskew_rejected, insufficient_correspondences,
+    invalid_measurement, invalid_prediction,
+    invalid_prior, invalid_posterior, ill_conditioned, inaccurate_solve, invalid_candidate
+};
+
 class ErrorStateFilter {
 public:
     explicit ErrorStateFilter(
@@ -50,6 +57,10 @@ public:
         const Mat15& normal_matrix,
         const Vec15& gradient
     );
+
+    [[nodiscard]] CorrectionStatus correctChecked(
+        const Mat15& normal_matrix, const Vec15& gradient);
+    [[nodiscard]] bool validPrediction() const;
 
     [[nodiscard]]
     const ImuState& state() const noexcept;

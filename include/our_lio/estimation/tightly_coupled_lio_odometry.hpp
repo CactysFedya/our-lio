@@ -18,6 +18,7 @@ struct TightlyCoupledLioOptions {
     FinalizeMode finalize_mode = FinalizeMode::full;
 
     EskfNoise eskf_noise;
+    bool checked_correction = false;
 
     Mat15 initial_covariance =
         Mat15::Identity() * 1e-3;
@@ -64,6 +65,8 @@ struct TightlyCoupledLioOptions {
 
 struct TightlyCoupledLioResult {
     bool success = false;
+    CorrectionStatus correction_status = CorrectionStatus::not_attempted;
+    bool prediction_committed = false;
 
     Pose predicted_pose;
     Pose corrected_pose;

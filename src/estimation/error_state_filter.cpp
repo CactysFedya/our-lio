@@ -2,6 +2,7 @@
 
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
+#include <Eigen/Eigenvalues>
 
 #include <algorithm>
 #include <cmath>
@@ -55,6 +56,91 @@ Vec3 logSO3(const Mat3& rotation) {
     return
         aa.axis() *
         angle;
+}
+
+constexpr double symmetry_tolerance = 1e-12;
+constexpr double min_rcond = 1e-12;
+constexpr double solve_tolerance = 1e-10;
+
+bool symmetricFinite(const Mat15& a) {
+    if (!a.allFinite()) return false;
+    return (a-a.transpose()).cwiseAbs().maxCoeff() <=
+           symmetry_tolerance * std::max(a.cwiseAbs().maxCoeff(), 1e-30);
+}
+
+bool validState(const ImuState& s) {
+    const auto& R=s.pose.rotation;
+    return R.allFinite() && s.pose.translation.allFinite() && s.velocity.allFinite() &&
+           s.gyro_bias.allFinite() && s.accel_bias.allFinite() && s.gravity.allFinite() &&
+           (R.transpose()*R-Mat3::Identity()).norm()<1e-8 && std::abs(R.determinant()-1)<1e-8;
+}
+
+class CheckedFactor {
+public:
+    CorrectionStatus compute(const Mat15& a, CorrectionStatus invalid) {
+        if (!symmetricFinite(a) || (a.diagonal().array()<=0).any()) return invalid;
+        scale_=a.diagonal().array().sqrt().inverse().matrix();
+        if (!scale_.allFinite()) return invalid;
+        matrix_=scale_.asDiagonal()*(0.5*(a+a.transpose()))*scale_.asDiagonal();
+        if (!matrix_.allFinite()) return invalid;
+        factor_.compute(matrix_);
+        if (factor_.info()!=Eigen::Success || !factor_.vectorD().allFinite() ||
+            (factor_.vectorD().array()<=0).any()) return invalid;
+        const double rcond=factor_.rcond();
+        if (!std::isfinite(rcond) || rcond<min_rcond) return CorrectionStatus::ill_conditioned;
+        return CorrectionStatus::accepted;
+    }
+
+    // Решаем D A D y = D b; x = D y. Невязка проверяется в той же системе масштаба.
+    bool inverse(Mat15& inverse) const {
+        const Mat15 identity=Mat15::Identity();
+        const Mat15 y=factor_.solve(identity);
+        if (!good(y,identity)) return false;
+        inverse=scale_.asDiagonal()*y*scale_.asDiagonal();
+        inverse=(0.5*(inverse+inverse.transpose())).eval();
+        return inverse.allFinite();
+    }
+
+    bool step(const Vec15& b, Vec15& x) const {
+        const Vec15 rhs=scale_.asDiagonal()*b;
+        const Vec15 y=factor_.solve(rhs);
+        if (!good(y,rhs)) return false;
+        x=scale_.asDiagonal()*y;
+        return x.allFinite();
+    }
+
+private:
+    template<class M>
+    bool good(const M& y,const M& rhs) const {
+        if (!y.allFinite() || !rhs.allFinite()) return false;
+        const double error=(matrix_*y-rhs).norm();
+        const double scale=matrix_.norm()*y.norm()+rhs.norm();
+        return std::isfinite(error) && std::isfinite(scale) &&
+               error <= solve_tolerance*std::max(scale,1e-30);
+    }
+
+    Vec15 scale_;
+    Mat15 matrix_;
+    Eigen::LDLT<Mat15> factor_;
+};
+
+bool validNormalMatrix(const Mat15& a) {
+    if (!symmetricFinite(a)) return false;
+    const double scale=a.cwiseAbs().maxCoeff();
+    if (scale==0) return true;
+    Eigen::SelfAdjointEigenSolver<Mat15> eigen((a/scale).eval(), Eigen::EigenvaluesOnly);
+    return eigen.info()==Eigen::Success && eigen.eigenvalues().allFinite() &&
+           eigen.eigenvalues().minCoeff()>=-symmetry_tolerance;
+}
+
+ImuState injected(const ImuState& state, const Vec15& delta) {
+    auto candidate=state;
+    candidate.pose.rotation=state.pose.rotation*expSO3(delta.head<3>());
+    candidate.pose.translation+=delta.segment<3>(3);
+    candidate.velocity+=delta.segment<3>(6);
+    candidate.gyro_bias+=delta.segment<3>(9);
+    candidate.accel_bias+=delta.segment<3>(12);
+    return candidate;
 }
 
 }  // namespace
@@ -392,6 +478,38 @@ void ErrorStateFilter::correctLinearizedLeastSquares(
 
     covariance_ =
         posterior_covariance;
+}
+
+bool ErrorStateFilter::validPrediction() const {
+    CheckedFactor prior;
+    return validState(state_) &&
+           prior.compute(covariance_,CorrectionStatus::invalid_prior)==CorrectionStatus::accepted;
+}
+
+CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, const Vec15& gradient) {
+    if (!validState(state_)) return CorrectionStatus::invalid_prediction;
+    if (!gradient.allFinite() || !validNormalMatrix(normal_matrix))
+        return CorrectionStatus::invalid_measurement;
+    CheckedFactor prior;
+    auto status=prior.compute(covariance_,CorrectionStatus::invalid_prior);
+    if (status!=CorrectionStatus::accepted) return status;
+    Mat15 information;
+    if (!prior.inverse(information)) return CorrectionStatus::inaccurate_solve;
+    Mat15 posterior;
+    Vec15 delta;
+    CheckedFactor factor;
+    status=factor.compute(information+normal_matrix,CorrectionStatus::invalid_posterior);
+    if (status!=CorrectionStatus::accepted) return status;
+    if (!factor.step(-gradient,delta) || !factor.inverse(posterior))
+        return CorrectionStatus::inaccurate_solve;
+    CheckedFactor posterior_check;
+    status=posterior_check.compute(posterior,CorrectionStatus::invalid_posterior);
+    if (status!=CorrectionStatus::accepted) return status;
+    const auto candidate=injected(state_,delta);
+    if (!validState(candidate)) return CorrectionStatus::invalid_candidate;
+    state_=candidate;
+    covariance_=posterior;
+    return CorrectionStatus::accepted;
 }
 
 const ImuState&

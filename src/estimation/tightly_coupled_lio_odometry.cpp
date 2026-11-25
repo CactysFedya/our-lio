@@ -87,6 +87,24 @@ TightlyCoupledLioOdometry::process(
         return result;
     }
 
+    if (options_.checked_correction &&
+        (imu_samples.front().timestamp_ns!=state_.timestamp_ns ||
+         imu_samples.back().timestamp_ns!=reference_timestamp_ns ||
+         reference_timestamp_ns<=state_.timestamp_ns)) {
+        result.correction_status=CorrectionStatus::invalid_prediction;
+        return result;
+    }
+    if (options_.checked_correction) {
+        for (std::size_t i=0;i<imu_samples.size();++i) {
+            const auto& sample=imu_samples[i];
+            if (!sample.acceleration_mps2.allFinite() || !sample.angular_velocity_rps.allFinite() ||
+                (i && sample.timestamp_ns<=imu_samples[i-1].timestamp_ns)) {
+                result.correction_status=CorrectionStatus::invalid_prediction;
+                return result;
+            }
+        }
+    }
+
     /*
      * ------------------------------------------------
      * 1. Persistent state -> local ESKF instance
@@ -130,6 +148,20 @@ TightlyCoupledLioOdometry::process(
     }
 
     imu_timer.stop();
+    if (options_.checked_correction && !filter.validPrediction()) {
+        result.correction_status=CorrectionStatus::invalid_prediction;
+        return result;
+    }
+    const auto retainPrediction = [&] {
+        if (!options_.checked_correction) return;
+        state_=filter.state();
+        covariance_=filter.covariance();
+        result.covariance=covariance_;
+        result.prediction_committed=true;
+        result.map_voxels=map_.voxelCount();
+        result.map_candidate_voxels=map_.candidateCount();
+    };
+
     result.predicted_pose =
         filter.state().pose;
 
@@ -152,6 +184,8 @@ TightlyCoupledLioOdometry::process(
         result.deskew.cloud.empty() ||
         result.deskew.dropped_points != 0
     ) {
+        result.correction_status=CorrectionStatus::deskew_rejected;
+        retainPrediction();
         return result;
     }
 
@@ -182,6 +216,8 @@ TightlyCoupledLioOdometry::process(
         result.lidar_linearization.correspondences <
         options_.min_correspondences
     ) {
+        result.correction_status=CorrectionStatus::insufficient_correspondences;
+        retainPrediction();
         return result;
     }
 
@@ -192,10 +228,18 @@ TightlyCoupledLioOdometry::process(
      */
 
     ScanTimer eskf_timer(ScanPhase::eskf);
-    filter.correctLinearizedLeastSquares(
-        result.lidar_linearization.normal_matrix,
-        result.lidar_linearization.gradient
-    );
+    if (options_.checked_correction) {
+        result.correction_status=filter.correctChecked(result.lidar_linearization.normal_matrix,
+                                                       result.lidar_linearization.gradient);
+        if (result.correction_status!=CorrectionStatus::accepted) {
+            retainPrediction();
+            return result;
+        }
+    } else {
+        filter.correctLinearizedLeastSquares(result.lidar_linearization.normal_matrix,
+                                             result.lidar_linearization.gradient);
+        result.correction_status=CorrectionStatus::accepted;
+    }
 
     /*
      * ------------------------------------------------
