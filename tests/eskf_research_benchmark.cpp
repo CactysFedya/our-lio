@@ -36,6 +36,31 @@ void sameState(const TightlyCoupledLioOdometry& a,const TightlyCoupledLioOdometr
 }
 void checkedCheckpoint(const TightlyCoupledLioOptions& opts,const Environment& environment,
                        const PointCloud& reference,const ImuState& seed) {
+    VoxelMap original_map(1,FinalizeMode::dirty), restored_map(1,FinalizeMode::dirty);
+    PointCloud candidate, ordinary;
+    for(int x=1;x<=3;++x) for(int y=1;y<=3;++y) {
+        candidate.push_back({Vec3(5+x*.1,y*.1,.1),0});
+        ordinary.push_back({Vec3(x*.1,y*.1,.1),0});
+    }
+    original_map.insert(ordinary); // Снимок до finalize: очередь dirty тоже нужна.
+    StabilityMapFusionOptions probation;
+    probation.enable_candidate_probation=true;
+    probation.candidate.required_observation_scans=3;
+    for(std::uint64_t scan : {1,2}) {
+        const auto r=original_map.insertStabilityAware(candidate,scan,probation);
+        if(r.promoted_candidates) throw std::runtime_error("Fixture prematurely promoted candidate");
+    }
+    std::istringstream map_checkpoint(mapBytes(original_map));
+    restored_map.loadCheckpoint(map_checkpoint);
+    for(auto* map : {&original_map,&restored_map}) {
+        const auto r=map->insertStabilityAware(candidate,3,probation);
+        map->finalize();
+        if(r.promoted_candidates!=1 || map->surfelSnapshot().size()!=2)
+            throw std::runtime_error("Checkpoint lost probation state or dirty geometry");
+    }
+    if(mapBytes(original_map)!=mapBytes(restored_map))
+        throw std::runtime_error("Checkpoint probation continuation differs");
+
     TightlyCoupledLioOdometry a(opts), restored(opts);
     a.initialize(reference,seed);
     for(int k=0;k<8;++k) {
