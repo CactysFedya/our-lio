@@ -7,7 +7,7 @@ TightlyCoupledLioOdometry::TightlyCoupledLioOdometry(
     TightlyCoupledLioOptions options
 )
     : options_(options),
-      map_(options.voxel_size),
+      map_(options.voxel_size, options.finalize_mode),
       covariance_(options.initial_covariance) {}
 
 PointCloud

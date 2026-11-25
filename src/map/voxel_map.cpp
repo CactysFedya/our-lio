@@ -104,12 +104,23 @@ SurfelEvidenceAccumulator::entries() const noexcept {
 }
 
 VoxelMap::VoxelMap(
-    const double voxel_size
+    const double voxel_size,
+    const FinalizeMode finalize_mode
 )
-    : voxel_size_(voxel_size) {}
+    : voxel_size_(voxel_size), finalize_mode_(finalize_mode) {}
+
+VoxelMap::Accumulator& VoxelMap::geometryVoxel(const VoxelKey& key) {
+    auto& voxel = voxels_[key];
+    if (finalize_mode_ == FinalizeMode::dirty && !voxel.geometry_dirty) {
+        dirty_keys_.push_back(key);
+        voxel.geometry_dirty = true;
+    }
+    return voxel;
+}
 
 void VoxelMap::clear() {
     voxels_.clear();
+    dirty_keys_.clear();
 
     candidates_.clear();
 }
@@ -143,12 +154,7 @@ void VoxelMap::insert(
     const PointCloud& cloud
 ) {
     for (const auto& point : cloud) {
-        auto& voxel =
-            voxels_[
-                keyFromPoint(
-                    point.position
-                )
-            ];
+        auto& voxel = geometryVoxel(keyFromPoint(point.position));
 
         voxel.sum +=
             point.position;
@@ -587,10 +593,7 @@ VoxelMap::insertStabilityAware(
                 match->key;
         }
 
-        auto& voxel =
-            voxels_[
-                fusion_key
-            ];
+        auto& voxel = geometryVoxel(fusion_key);
 
         voxel.sum +=
             geometry_weight *
@@ -647,10 +650,7 @@ VoxelMap::insertStabilityAware(
                     const Mat3 covariance =
                         candidate.covariance();
 
-                    auto& voxel =
-                        voxels_[
-                            it->first
-                        ];
+                    auto& voxel = geometryVoxel(it->first);
 
                     /*
                      * Reconstruct accumulated first and
@@ -720,165 +720,174 @@ VoxelMap::insertStabilityAware(
 
 void VoxelMap::finalize() {
     ScanTimer timer(ScanPhase::finalize);
-    if (active_scan_profile) active_scan_profile->finalize_visited += voxels_.size();
-    constexpr std::size_t kMinPoints =
-        6;
-
-    for (auto& [key, voxel] : voxels_) {
-        (void)key;
-
-        /*
-         * Rebuild derived geometry only.
-         *
-         * Stability is stored separately in the
-         * persistent Accumulator and survives this.
-         */
-        voxel.surfel = {};
-
-        if (
-            voxel.count <
-            kMinPoints
-        ) {
-            continue;
-        }
-
-        if (
-            voxel.weight_sum <=
-            1e-12
-        ) {
-            continue;
-        }
-
-        const double n =
-            voxel.weight_sum;
-
-        const Vec3 mean =
-            voxel.sum /
-            n;
-
-        Mat3 covariance =
-            voxel.sum_outer /
-            n -
-            mean *
-            mean.transpose();
-
-        covariance =
-            0.5 *
-            (
-                covariance +
-                covariance.transpose()
-            );
-
-        if (active_scan_profile) ++active_scan_profile->finalize_eigensolves;
-        Eigen::SelfAdjointEigenSolver<Mat3>
-            solver(
-                covariance
-            );
-
-        if (
-            solver.info() !=
-            Eigen::Success
-        ) {
-            continue;
-        }
-
-        const auto eigenvalues =
-            solver.eigenvalues();
-
-        const auto eigenvectors =
-            solver.eigenvectors();
-
-        const double l0 =
-            std::max(
-                eigenvalues(0),
-                0.0
-            );
-
-        const double l1 =
-            std::max(
-                eigenvalues(1),
-                0.0
-            );
-
-        const double l2 =
-            std::max(
-                eigenvalues(2),
-                0.0
-            );
-
-        if (l2 < 1e-9) {
-            continue;
-        }
-
-        const double planarity =
-            (
-                l1 -
-                l0
-            ) /
-            std::max(
-                l2,
-                1e-12
-            );
-
-        if (
-            l0 >
-            0.15 *
-            std::max(
-                l1,
-                1e-12
-            )
-        ) {
-            continue;
-        }
-
-        Surfel surfel;
-
-        surfel.mean =
-            mean;
-
-        surfel.covariance =
-            covariance;
-
-        surfel.normal =
-            eigenvectors
-                .col(0)
-                .normalized();
-
-        surfel.observations =
-            voxel.count;
-
-        surfel.effective_observations =
-            voxel.weight_sum;
-
-        surfel.planarity =
-            planarity;
-
-        surfel.valid =
-            true;
-
-        /*
-         * Expose persistent temporal state through
-         * the current surfel snapshot.
-         */
-        surfel.stability =
-            voxel.stability;
-
-        surfel.stability_updates =
-            voxel.stability_updates;
-
-        /*
-         * Preserve the slow-timescale map state when
-         * rebuilding the exposed surfel snapshot.
-         */
-        surfel.map_persistence_trust =
-            voxel.map_persistence_trust;
-
-        surfel.map_persistence_updates =
-            voxel.map_persistence_updates;
-
-        voxel.surfel =
-            surfel;
+    if (finalize_mode_ == FinalizeMode::full) {
+        if (active_scan_profile) active_scan_profile->finalize_visited += voxels_.size();
+        for (auto& entry : voxels_) rebuildSurfel(entry.second);
+        return;
     }
+
+    if (active_scan_profile) active_scan_profile->finalize_visited += dirty_keys_.size();
+    for (const auto& key : dirty_keys_) {
+        auto& voxel = voxels_.at(key);
+        rebuildSurfel(voxel);
+        voxel.geometry_dirty = false;
+    }
+    dirty_keys_.clear();
+}
+
+void VoxelMap::rebuildSurfel(Accumulator& voxel) {
+    constexpr std::size_t kMinPoints = 6;
+    /*
+     * Rebuild derived geometry only.
+     *
+     * Stability is stored separately in the
+     * persistent Accumulator and survives this.
+     */
+    voxel.surfel = {};
+
+    if (
+        voxel.count <
+        kMinPoints
+    ) {
+        return;
+    }
+
+    if (
+        voxel.weight_sum <=
+        1e-12
+    ) {
+        return;
+    }
+
+    const double n =
+        voxel.weight_sum;
+
+    const Vec3 mean =
+        voxel.sum /
+        n;
+
+    Mat3 covariance =
+        voxel.sum_outer /
+        n -
+        mean *
+        mean.transpose();
+
+    covariance =
+        0.5 *
+        (
+            covariance +
+            covariance.transpose()
+        );
+
+    if (active_scan_profile) ++active_scan_profile->finalize_eigensolves;
+    Eigen::SelfAdjointEigenSolver<Mat3>
+        solver(
+            covariance
+        );
+
+    if (
+        solver.info() !=
+        Eigen::Success
+    ) {
+        return;
+    }
+
+    const auto eigenvalues =
+        solver.eigenvalues();
+
+    const auto eigenvectors =
+        solver.eigenvectors();
+
+    const double l0 =
+        std::max(
+            eigenvalues(0),
+            0.0
+        );
+
+    const double l1 =
+        std::max(
+            eigenvalues(1),
+            0.0
+        );
+
+    const double l2 =
+        std::max(
+            eigenvalues(2),
+            0.0
+        );
+
+    if (l2 < 1e-9) {
+        return;
+    }
+
+    const double planarity =
+        (
+            l1 -
+            l0
+        ) /
+        std::max(
+            l2,
+            1e-12
+        );
+
+    if (
+        l0 >
+        0.15 *
+        std::max(
+            l1,
+            1e-12
+        )
+    ) {
+        return;
+    }
+
+    Surfel surfel;
+
+    surfel.mean =
+        mean;
+
+    surfel.covariance =
+        covariance;
+
+    surfel.normal =
+        eigenvectors
+            .col(0)
+            .normalized();
+
+    surfel.observations =
+        voxel.count;
+
+    surfel.effective_observations =
+        voxel.weight_sum;
+
+    surfel.planarity =
+        planarity;
+
+    surfel.valid =
+        true;
+
+    /*
+     * Expose persistent temporal state through
+     * the current surfel snapshot.
+     */
+    surfel.stability =
+        voxel.stability;
+
+    surfel.stability_updates =
+        voxel.stability_updates;
+
+    /*
+     * Preserve the slow-timescale map state when
+     * rebuilding the exposed surfel snapshot.
+     */
+    surfel.map_persistence_trust =
+        voxel.map_persistence_trust;
+
+    surfel.map_persistence_updates =
+        voxel.map_persistence_updates;
+
+    voxel.surfel =
+        surfel;
 }
 
 std::optional<SurfelMatch>
