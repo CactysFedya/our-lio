@@ -33,7 +33,8 @@ Mat3 expSO3(const Vec3& omega) {
 ImuState ImuPropagator::propagate(
     const ImuState& state,
     const ImuSample& previous,
-    const ImuSample& current
+    const ImuSample& current,
+    bool midpoint
 ) {
     ImuState out = state;
 
@@ -71,9 +72,9 @@ ImuState ImuPropagator::propagate(
      * propagation implementation. Later we will use
      * midpoint orientation and covariance propagation.
      */
-    const Vec3 acceleration_world =
-        state.pose.rotation * accel +
-        state.gravity;
+    Mat3 acceleration_rotation=state.pose.rotation;
+    if(midpoint) acceleration_rotation*=expSO3(gyro*(0.5*dt));
+    const Vec3 acceleration_world=acceleration_rotation*accel+state.gravity;
 
     out.pose.translation =
         state.pose.translation +

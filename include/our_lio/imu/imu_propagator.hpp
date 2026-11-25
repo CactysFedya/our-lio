@@ -33,7 +33,8 @@ public:
     static ImuState propagate(
         const ImuState& state,
         const ImuSample& previous,
-        const ImuSample& current
+        const ImuSample& current,
+        bool midpoint = false
     );
 };
 

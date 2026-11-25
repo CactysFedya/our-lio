@@ -749,3 +749,9 @@ target_sources(our_lio_core PRIVATE src/map/voxel_checkpoint.cpp src/estimation/
 add_executable(eskf_research_benchmark tests/eskf_research_benchmark.cpp)
 target_link_libraries(eskf_research_benchmark PRIVATE our_lio_core)
 add_test(NAME lio_checkpoint_test COMMAND eskf_research_benchmark --checkpoint-test)
+
+target_sources(our_lio_core PRIVATE src/estimation/imu_discretization.cpp)
+
+add_executable(imu_midpoint_test tests/imu_midpoint_test.cpp)
+target_link_libraries(imu_midpoint_test PRIVATE our_lio_core)
+add_test(NAME imu_midpoint_test COMMAND imu_midpoint_test)

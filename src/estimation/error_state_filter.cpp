@@ -172,11 +172,12 @@ Mat15 resetCovariance(const Mat15& p,const Vec3& delta) {
 ErrorStateFilter::ErrorStateFilter(
     const ImuState& initial_state,
     const Mat15& initial_covariance,
-    EskfNoise noise
+    EskfNoise noise,
+    ImuModelOptions imu_model
 )
     : state_(initial_state),
       covariance_(initial_covariance),
-      noise_(noise) {}
+      noise_(noise), imu_model_(imu_model) {}
 
 void ErrorStateFilter::predict(
     const ImuSample& previous,
@@ -219,8 +220,8 @@ void ErrorStateFilter::predict(
         ) -
         linearization_state.accel_bias;
 
-    const Mat3 rotation =
-        linearization_state.pose.rotation;
+    Mat3 rotation=linearization_state.pose.rotation;
+    if(imu_model_.midpoint) rotation*=expSO3(omega*(0.5*dt));
 
     /*
      * Nominal-state propagation.
@@ -229,7 +230,8 @@ void ErrorStateFilter::predict(
         ImuPropagator::propagate(
             state_,
             previous,
-            current
+            current,
+            imu_model_.midpoint
         );
 
     /*
@@ -243,28 +245,7 @@ void ErrorStateFilter::predict(
      * dv_dot =
      *   -R[a]x dtheta - R dba
      */
-    Mat15 F =
-        Mat15::Zero();
-
-    F.block<3, 3>(0, 0) =
-        -skew(omega);
-
-    F.block<3, 3>(0, 9) =
-        -Mat3::Identity();
-
-    F.block<3, 3>(3, 6) =
-        Mat3::Identity();
-
-    F.block<3, 3>(6, 0) =
-        -rotation *
-        skew(acceleration);
-
-    F.block<3, 3>(6, 12) =
-        -rotation;
-
-    const Mat15 Phi =
-        Mat15::Identity() +
-        F * dt;
+    const Mat15 F=imuErrorDynamics(omega,acceleration,rotation);
 
     /*
      * Noise covariance.
@@ -315,6 +296,15 @@ void ErrorStateFilter::predict(
         accel_bias_var *
         dt;
 
+    if(imu_model_.discretization != ImuDiscretization::legacy) {
+        const DiscreteImuNoise discrete=discretizeImuNoise(F,Q/dt,dt,imu_model_.discretization);
+        covariance_=(discrete.transition*covariance_*discrete.transition.transpose()+
+                     discrete.covariance).eval();
+        covariance_=(0.5*(covariance_+covariance_.transpose())).eval();
+        return;
+    }
+
+    const Mat15 Phi=Mat15::Identity()+F*dt;
     covariance_ =
         Phi *
         covariance_ *

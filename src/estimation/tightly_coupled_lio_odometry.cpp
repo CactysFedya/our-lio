@@ -114,7 +114,8 @@ TightlyCoupledLioOdometry::process(
     ErrorStateFilter filter(
         state_,
         covariance_,
-        options_.eskf_noise
+        options_.eskf_noise,
+        options_.imu_model
     );
 
     PoseHistory pose_history;

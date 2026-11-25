@@ -19,6 +19,23 @@ using Mat6x15 =
 using Mat15x6 =
     Eigen::Matrix<double, 15, 6>;
 
+enum class ImuDiscretization { legacy, simpson, van_loan };
+
+struct ImuModelOptions {
+    bool midpoint = false;
+    ImuDiscretization discretization = ImuDiscretization::legacy;
+};
+
+struct DiscreteImuNoise {
+    Mat15 transition;
+    Mat15 covariance;
+};
+
+[[nodiscard]] Mat15 imuErrorDynamics(const Vec3& omega,const Vec3& acceleration,
+                                    const Mat3& rotation);
+[[nodiscard]] DiscreteImuNoise discretizeImuNoise(const Mat15& F,const Mat15& Qc,
+                                                 double dt,ImuDiscretization mode);
+
 struct EskfNoise {
     double gyro_noise_density = 0.002;
     double accel_noise_density = 0.05;
@@ -43,7 +60,8 @@ public:
         const ImuState& initial_state = {},
         const Mat15& initial_covariance =
             Mat15::Identity() * 1e-3,
-        EskfNoise noise = {}
+        EskfNoise noise = {},
+        ImuModelOptions imu_model = {}
     );
 
     void predict(
@@ -79,6 +97,7 @@ private:
     Mat15 covariance_;
 
     EskfNoise noise_;
+    ImuModelOptions imu_model_;
 };
 
 }  // namespace our_lio

@@ -18,6 +18,7 @@ struct TightlyCoupledLioOptions {
     FinalizeMode finalize_mode = FinalizeMode::full;
 
     EskfNoise eskf_noise;
+    ImuModelOptions imu_model;
     bool checked_correction = false;
     bool reset_covariance = false;
     bool frozen_map = false;
