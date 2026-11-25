@@ -343,7 +343,7 @@ struct MapFusionResult {
 };
 
 enum class FinalizeMode { full, dirty };
-enum class PlaneValidity { legacy, eigensupport };
+enum class PlaneValidity { legacy, eigensupport, rank };
 
 class VoxelMap {
 public:

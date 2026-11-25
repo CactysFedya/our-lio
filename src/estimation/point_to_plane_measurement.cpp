@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace our_lio {
 
@@ -91,6 +92,21 @@ double effectiveVariance(
         options.min_variance,
         options.max_variance
     );
+}
+
+double geometryVariance(const Surfel& surfel, const Vec3& displacement, double sensor_variance) {
+    const double lambda0 = std::max(0.0, surfel.normal.dot(surfel.covariance * surfel.normal));
+    const double lambda2 = (surfel.covariance.trace() - 2.0 * lambda0) / (1.0 + surfel.planarity);
+    const double gap = surfel.planarity * lambda2;
+    const double numerical_floor = 32.0 * Eigen::NumTraits<double>::epsilon() *
+        std::max(surfel.mean.squaredNorm(), std::abs(surfel.covariance.trace()));
+    if (!(gap > numerical_floor) || !(surfel.effective_observations > 0.0)) {
+        return std::numeric_limits<double>::infinity();
+    }
+    const Vec3 tangent = displacement - surfel.normal * surfel.normal.dot(displacement);
+    // Верхняя оценка угловой дисперсии в iid-модели PCA.
+    return tangent.squaredNorm() * (std::max(lambda0, sensor_variance) * lambda2) /
+        (surfel.effective_observations * gap * gap);
 }
 
 double stabilityWeight(
@@ -226,10 +242,11 @@ PointToPlaneMeasurement::linearize(
                 options
             );
 
-        const double effective_std =
-            std::sqrt(
-                effective_variance
-            );
+        const double geometry_variance = options.use_soft_plane_geometry
+            ? geometryVariance(surfel, point_world - surfel.mean, sensor_variance) : 0.0;
+        if (!std::isfinite(geometry_variance)) continue;
+        const double total_variance = effective_variance + geometry_variance;
+        const double effective_std = std::sqrt(total_variance);
 
         const double robust_weight =
             huberWeight(
@@ -250,7 +267,7 @@ PointToPlaneMeasurement::linearize(
         const double information_weight =
             robust_weight *
             stability_weight /
-            effective_variance;
+            total_variance;
 
         result.normal_matrix.noalias() +=
             information_weight *
@@ -267,7 +284,8 @@ PointToPlaneMeasurement::linearize(
             if (active_scan_profile->paired_diagnostics) {
                 active_scan_profile->fixed_pairs.push_back(
                     {point.position, surfel.mean, normal, residual,
-                     static_cast<std::size_t>(&point - scan.data())});
+                     static_cast<std::size_t>(&point - scan.data()),
+                     {match->key.x, match->key.y, match->key.z}});
                 active_scan_profile->fixed_prefit_abs_sum_m+=std::abs(residual);
             }
         }

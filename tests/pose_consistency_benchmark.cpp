@@ -10,9 +10,11 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <string_view>
@@ -193,15 +195,25 @@ std::vector<Target> environment(std::string_view scenario) {
         point[axis] = offset;
         point[first] = (first == 2 ? .187 : -2.713) + .19 * i;
         point[second] = (second == 2 ? .187 : -2.713) + .19 * j;
-        targets.push_back({point, Vec3::Unit(axis), group});
+        Vec3 normal = Vec3::Unit(axis);
+        if (scenario == "oblique" && group == 1) {
+          const auto r = Eigen::AngleAxisd(.4, Vec3::UnitX());
+          const Vec3 pivot(0, offset, kFloor);
+          point = pivot + r * (point - pivot);
+          normal = r * normal;
+        }
+        if (scenario == "sparse" && (i + 2 * j) % 11 == 0)
+          continue;
+        targets.push_back({point, normal, group});
       }
     }
   };
   if (scenario != "plane")
     add(1, -2.83, 1);
-  if (scenario != "plane" && scenario != "wall")
+  if (scenario != "plane" && scenario != "wall" && scenario != "oblique")
     add(1, 2.91, 2);
-  if (scenario != "plane" && scenario != "corridor" && scenario != "wall") {
+  if (scenario != "plane" && scenario != "corridor" && scenario != "wall" &&
+      scenario != "oblique" && scenario != "sparse") {
     add(0, -2.85, 3);
     add(0, 2.93, 4);
   }
@@ -261,6 +273,8 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
   data.initial.pose = truthAt(0);
   data.initial.pose.rotation *= expRotation(.015 * initial_rng.vector());
   data.initial.pose.translation += .035 * initial_rng.vector();
+  if (scenario == "offset")
+    data.initial.pose.translation += Vec3(.16, .11, .07);
   data.initial.velocity = kVelocity + .025 * initial_rng.vector();
   data.imu = imuSequence(scans, imu_rng);
   for (const auto &target : targets) {
@@ -369,17 +383,23 @@ GeometryMetrics geometryMetrics(const our_lio::VoxelMap &map,
   return out;
 }
 
-void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
-         std::string_view map, std::string_view variant) {
+TightlyCoupledLioOptions makeOptions(std::string_view scenario,
+                                     std::string_view map,
+                                     std::string_view variant) {
   TightlyCoupledLioOptions opts;
   opts.min_correspondences = 50;
-  opts.finalize_mode = variant == "v1" || variant == "c1-full"
+  opts.finalize_mode = variant == "v1" || variant.ends_with("-full")
                            ? FinalizeMode::full
                            : FinalizeMode::dirty;
   const bool c1 = variant == "c1" || variant == "c1-full";
   if (c1)
     opts.plane_validity = our_lio::PlaneValidity::eigensupport;
-  const bool b = variant == "b" || c1;
+  const bool rank = variant.starts_with("rank");
+  if (rank)
+    opts.plane_validity = our_lio::PlaneValidity::rank;
+  opts.lidar_measurement.use_soft_plane_geometry =
+      variant.starts_with("rank-soft");
+  const bool b = variant == "b" || c1 || rank;
   opts.checked_correction = opts.reset_covariance = opts.imu_model.midpoint = b;
   opts.imu_model.discretization = b ? our_lio::ImuDiscretization::simpson
                                     : our_lio::ImuDiscretization::legacy;
@@ -393,7 +413,10 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
     opts.eskf_noise.accel_noise_density *= .5;
     opts.eskf_noise.gyro_noise_density *= .5;
   }
-  TightlyCoupledLioOdometry odometry(opts);
+  return opts;
+}
+
+PointCloud referenceCloud(const Inputs &data, std::string_view map) {
   PointCloud reference = data.first_scan;
   if (map == "oracle" || map == "surveyed") {
     reference = map == "oracle" ? data.world : data.surveyed;
@@ -401,7 +424,14 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
     for (auto &p : reference)
       p.position = inverse.transform(p.position);
   }
-  odometry.initialize(reference, data.initial);
+  return reference;
+}
+
+void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
+         std::string_view map, std::string_view variant) {
+  const auto opts = makeOptions(scenario, map, variant);
+  TightlyCoupledLioOdometry odometry(opts);
+  odometry.initialize(referenceCloud(data, map), data.initial);
   const auto targets = environment(scenario);
   ImuState previous = data.initial;
   const auto truth_start = truthAt(0);
@@ -503,6 +533,166 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
   }
 }
 
+using VoxelKey = std::array<int, 3>;
+struct SupportPoints {
+  Vec3 low = Vec3::Constant(std::numeric_limits<double>::infinity());
+  Vec3 high = -low;
+  std::array<std::size_t, 6> labels{};
+};
+
+void diagnose(std::string_view scenario, std::string_view mode, int seed,
+              std::ostream &scans, std::ostream &rejected) {
+  const auto inputs = generate(scenario, seed, 8);
+  const auto opts = makeOptions(scenario, mode, "b");
+  const auto reference = referenceCloud(inputs, mode);
+  const auto targets = environment(scenario);
+  TightlyCoupledLioOdometry base(opts);
+  base.initialize(reference, inputs.initial);
+  our_lio::VoxelMap alternative(opts.voxel_size, FinalizeMode::dirty,
+                                our_lio::PlaneValidity::eigensupport);
+  our_lio::VoxelMap legacy_snapshot(opts.voxel_size, FinalizeMode::dirty);
+  std::map<VoxelKey, SupportPoints> labels;
+  auto addCloud = [&](const PointCloud &points, const Pose &pose) {
+    PointCloud world;
+    for (std::size_t k = 0; k < points.size(); ++k) {
+      const Vec3 p = pose.transform(points[k].position);
+      const auto key = (p / opts.voxel_size).array().floor().cast<int>().eval();
+      auto &support = labels[{key.x(), key.y(), key.z()}];
+      support.low = support.low.cwiseMin(p);
+      support.high = support.high.cwiseMax(p);
+      ++support.labels[targets[k].group];
+      world.push_back({p, 0});
+    }
+    for (auto *map : {&alternative, &legacy_snapshot}) {
+      map->insert(world);
+      map->finalize();
+    }
+  };
+  addCloud(reference, inputs.initial.pose);
+  for (std::size_t i = 0; i < inputs.scans.size(); ++i) {
+    const auto begin = inputs.imu.begin() + static_cast<std::ptrdiff_t>(20 * i);
+    const std::vector<ImuSample> imu(begin, begin + 21);
+    const auto stamp = imu.back().timestamp_ns;
+    ErrorStateFilter prior(base.state(), base.covariance(), opts.eskf_noise,
+                           opts.imu_model);
+    for (std::size_t k = 1; k < imu.size(); ++k)
+      prior.predict(imu[k - 1], imu[k]);
+    our_lio::ScanProfile old_profile, new_profile;
+    old_profile.paired_diagnostics = new_profile.paired_diagnostics = true;
+    const auto result = [&] {
+      our_lio::ScanProfileScope scope(&old_profile);
+      return base.process(inputs.scans[i], imu, stamp);
+    }();
+    const auto candidate = [&] {
+      our_lio::ScanProfileScope scope(&new_profile);
+      return our_lio::PointToPlaneMeasurement::linearize(
+          result.deskew.cloud, alternative, prior.state().pose,
+          opts.lidar_measurement);
+    }();
+    std::vector<const our_lio::FixedPlanePair *> remapped(targets.size());
+    for (const auto &pair : new_profile.fixed_pairs) {
+      remapped.at(pair.point_index) = &pair;
+    }
+    std::map<VoxelKey, std::pair<std::size_t, std::size_t>> lost_voxels;
+    std::size_t lost = 0, changed = 0, floor_lost = 0;
+    our_lio::Mat15 fixed_info = our_lio::Mat15::Zero();
+    our_lio::Vec15 fixed_gradient = our_lio::Vec15::Zero();
+    for (const auto &pair : old_profile.fixed_pairs) {
+      const auto *mate = remapped.at(pair.point_index);
+      if (!mate || mate->voxel != pair.voxel) {
+        lost += mate == nullptr;
+        changed += mate != nullptr;
+        floor_lost += !mate && targets.at(pair.point_index).group == 0;
+        auto &counts = lost_voxels[pair.voxel];
+        ++counts.first;
+        counts.second += mate == nullptr;
+      }
+      const Vec3 world_query = prior.state().pose.transform(pair.local);
+      // Полный перебор того же вокселя отделяет потерю геометрии от rematch.
+      const auto surfel =
+          alternative.findSurfel({pair.voxel[0], pair.voxel[1], pair.voxel[2]});
+      if (!surfel)
+        continue;
+      our_lio::Vec15 j = our_lio::Vec15::Zero();
+      j.head<3>() = pair.local.cross(prior.state().pose.rotation.transpose() *
+                                     pair.normal);
+      j.segment<3>(3) = pair.normal;
+      const double residual = pair.normal.dot(world_query - pair.center);
+      const double w =
+          std::min(1., .10 / std::max(std::abs(residual), 1e-12)) / (.02 * .02);
+      fixed_info.noalias() += w * j * j.transpose();
+      fixed_gradient += w * residual * j;
+    }
+    const auto correction = [&](const auto &info, const auto &gradient) {
+      auto filter = prior;
+      const auto status = filter.correctChecked(info, gradient, true);
+      if (status != our_lio::CorrectionStatus::accepted)
+        throw std::runtime_error("Diagnostic counterfactual solve rejected");
+      return poseError(prior.state().pose, filter.state().pose, stamp, stamp);
+    };
+    const auto old_delta = correction(result.lidar_linearization.normal_matrix,
+                                      result.lidar_linearization.gradient);
+    const auto new_delta =
+        correction(candidate.normal_matrix, candidate.gradient);
+    const auto fixed_delta = correction(fixed_info, fixed_gradient);
+    scans << scenario << ',' << mode << ',' << seed << ',' << i + 1 << ','
+          << old_profile.fixed_pairs.size() << ','
+          << new_profile.fixed_pairs.size() << ',' << lost << ',' << changed
+          << ',' << floor_lost;
+    for (const Mat6 &a : {Mat6(result.lidar_linearization.pose_information),
+                          Mat6(candidate.pose_information),
+                          Mat6(fixed_info.topLeftCorner<6, 6>())}) {
+      // Характерное плечо 3 м для сравнения угловых и поступательных
+      // направлений.
+      Mat6 scale = Mat6::Identity();
+      scale.topLeftCorner<3, 3>() /= 3.;
+      const auto eig = Eigen::SelfAdjointEigenSolver<Mat6>(scale * a * scale)
+                           .eigenvalues()
+                           .eval();
+      for (double x : a.diagonal())
+        scans << ',' << x;
+      for (double x : eig)
+        scans << ',' << x;
+    }
+    for (const auto &delta : {old_delta, new_delta, fixed_delta})
+      for (double x : delta)
+        scans << ',' << x;
+    const auto gt = truthAt(stamp);
+    const auto error = gt.translation - prior.state().pose.translation;
+    for (double x : error)
+      scans << ',' << x;
+    scans << '\n';
+    for (const auto &[key, counts] : lost_voxels) {
+      const our_lio::VoxelKey voxel{key[0], key[1], key[2]};
+      if (alternative.findSurfel(voxel))
+        continue;
+      const auto current = legacy_snapshot.findSurfel(voxel);
+      if (!current)
+        continue;
+      const auto &support = labels.at(key);
+      const auto eig = Eigen::SelfAdjointEigenSolver<Mat3>(current->covariance)
+                           .eigenvalues()
+                           .eval();
+      rejected << scenario << ',' << mode << ',' << seed << ',' << i + 1;
+      for (int x : key)
+        rejected << ',' << x;
+      for (double x : eig)
+        rejected << ',' << x;
+      rejected << ',' << std::sqrt(std::max(0., eig[1] * eig[2])) << ','
+               << current->observations;
+      for (double x : support.high - support.low)
+        rejected << ',' << x;
+      for (double x : current->normal)
+        rejected << ',' << x;
+      for (auto count : support.labels)
+        rejected << ',' << count;
+      rejected << ',' << counts.first << ',' << counts.second << '\n';
+    }
+    if (mode == "live" && result.success)
+      addCloud(result.deskew.cloud, result.corrected_pose);
+  }
+}
+
 int boundedArg(const char *text, int minimum, int maximum) {
   const std::string_view view(text);
   int number = 0;
@@ -520,6 +710,32 @@ int main(int argc, char **argv) try {
   if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
     selfTest();
     return 0;
+  }
+  if (argc == 4 && std::string_view(argv[1]) == "--diagnose") {
+    std::ofstream scans(argv[2]), rejected(argv[3]);
+    if (!scans || !rejected)
+      throw std::runtime_error("Cannot write diagnostic CSV");
+    scans << "scenario,map,seed,scan,old_matches,new_matches,lost,remapped,"
+             "lost_floor";
+    for (const auto prefix : {"old", "new", "fixed"}) {
+      for (int k = 0; k < 6; ++k)
+        scans << ',' << prefix << "_info_" << k;
+      for (int k = 0; k < 6; ++k)
+        scans << ',' << prefix << "_eig_" << k;
+    }
+    for (const auto prefix : {"old", "new", "fixed"})
+      for (int k = 0; k < 6; ++k)
+        scans << ',' << prefix << "_delta_" << k;
+    scans << ",truth_dx,truth_dy,truth_dz\n" << std::setprecision(17);
+    rejected << "scenario,map,seed,scan,x,y,z,l0,l1,l2,area,count,span_x,span_"
+                "y,span_z,"
+                "nx,ny,nz,floor,y_neg,y_pos,x_neg,x_pos,upper,changed,lost\n"
+             << std::setprecision(17);
+    for (const auto scenario : {"parallel", "wall"})
+      for (const auto map : {"oracle", "surveyed", "self-frozen", "live"})
+        for (int seed = 17201; seed < 17213; ++seed)
+          diagnose(scenario, map, seed, scans, rejected);
+    return scans && rejected ? 0 : 1;
   }
   if (argc < 3 || argc > 4) {
     throw std::runtime_error(
@@ -539,13 +755,19 @@ int main(int argc, char **argv) try {
          "nees_rotation,nees_pose,trace_p_position_m2,trace_p_rotation_rad2,"
          "oracle_nis_1d,"
          "oracle_residual_m,oracle_s_m2,gauge_position_m,gauge_rotation_rad\n";
-  for (const auto scenario : {"iid", "shared", "temporal", "corridor", "plane",
-                              "parallel", "mis-r", "mis-q", "wall"}) {
+  const std::vector<std::string_view> scenarios =
+      first_seed >= 23101
+          ? std::vector<std::string_view>{"oblique", "sparse", "offset"}
+          : std::vector<std::string_view>{"iid",      "shared", "temporal",
+                                          "corridor", "plane",  "parallel",
+                                          "mis-r",    "mis-q",  "wall"};
+  for (const auto scenario : scenarios) {
     for (int seed = first_seed; seed < first_seed + runs; ++seed) {
       const auto inputs =
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
-        for (const auto variant : {"v1", "dirty", "b", "c1", "c1-full"})
+        for (const auto variant :
+             {"b", "c1", "rank", "rank-full", "rank-soft", "rank-soft-full"})
           run(inputs, scenario, seed, map, variant);
       }
     }

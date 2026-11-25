@@ -20,6 +20,7 @@ struct FixedPlanePair {
     Vec3 local, center, normal;
     double prefit;
     std::size_t point_index;
+    std::array<int,3> voxel;
 };
 struct SurfelObservation {
     int x,y,z;

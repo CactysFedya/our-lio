@@ -19,6 +19,9 @@ struct PointToPlaneMeasurementOptions {
 
     double map_covariance_scale = 0.0;
 
+    // Независимая экспериментальная поправка дисперсии от ошибки нормали.
+    bool use_soft_plane_geometry = false;
+
     double min_variance = 1e-8;
 
     double max_variance = 1.0;

@@ -785,7 +785,7 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) const {
             covariance.transpose()
         );
 
-    if (plane_validity_ == PlaneValidity::eigensupport && !covariance.allFinite()) {
+    if (plane_validity_ != PlaneValidity::legacy && !covariance.allFinite()) {
         return;
     }
 
@@ -810,6 +810,14 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) const {
         const double moment_scale = std::max(mean.squaredNorm(), covariance.norm());
         const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * moment_scale;
         if (!eigenvalues.allFinite() || eigenvalues(0) < -roundoff) return;
+    }
+
+    if (plane_validity_ == PlaneValidity::rank) {
+        // Порог округления глобальных моментов и собственных значений в м².
+        const double scale = std::max({mean.squaredNorm(), covariance.norm(), voxel_size_ * voxel_size_});
+        const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * scale;
+        if (!eigenvalues.allFinite() || eigenvalues(0) < -roundoff ||
+            eigenvalues(1) - std::max(0.0, eigenvalues(0)) <= roundoff) return;
     }
 
     const auto eigenvectors =
