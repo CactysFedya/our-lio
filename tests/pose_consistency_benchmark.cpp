@@ -1,0 +1,460 @@
+#include "our_lio/estimation/tightly_coupled_lio_odometry.hpp"
+
+#include <Eigen/Cholesky>
+#include <Eigen/Geometry>
+
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace {
+using our_lio::ErrorStateFilter;
+using our_lio::FinalizeMode;
+using our_lio::ImuSample;
+using our_lio::ImuState;
+using our_lio::Mat3;
+using our_lio::Mat6;
+using our_lio::PointCloud;
+using our_lio::Pose;
+using our_lio::TightlyCoupledLioOdometry;
+using our_lio::TightlyCoupledLioOptions;
+using our_lio::Vec3;
+using Vec6 = Eigen::Matrix<double, 6, 1>;
+
+constexpr std::uint64_t kStep = 5'000'000;
+constexpr std::uint64_t kScan = 20 * kStep;
+constexpr double kDt = .005;
+constexpr double kLidarStd = .02;
+constexpr double kFloor = .137;
+const Vec3 kVelocity(.55, .03, 0);
+
+Mat3 expRotation(const Vec3 &v) {
+  const double angle = v.norm();
+  return angle == 0 ? Mat3::Identity()
+                    : Eigen::AngleAxisd(angle, v / angle).toRotationMatrix();
+}
+
+Vec3 logRotation(const Mat3 &r) {
+  const Eigen::AngleAxisd angle(r);
+  return angle.axis() * angle.angle();
+}
+
+Vec6 poseError(const Pose &estimate, const Pose &truth,
+               std::uint64_t estimate_stamp, std::uint64_t truth_stamp) {
+  if (estimate_stamp != truth_stamp) {
+    throw std::runtime_error("Pose and truth stamps differ");
+  }
+  Vec6 error;
+  error << logRotation(estimate.rotation.transpose() * truth.rotation),
+      truth.translation - estimate.translation;
+  return error;
+}
+
+template <int N>
+double quadratic(const Eigen::Matrix<double, N, 1> &error,
+                 const Eigen::Matrix<double, N, N> &covariance) {
+  if (!error.allFinite() || !covariance.allFinite() ||
+      !covariance.isApprox(covariance.transpose(), 1e-10)) {
+    throw std::runtime_error("Non-finite or asymmetric error/covariance");
+  }
+  const Eigen::LLT<Eigen::Matrix<double, N, N>> chol(covariance);
+  if (chol.info() != Eigen::Success) {
+    throw std::runtime_error("Covariance is not SPD");
+  }
+  return chol.matrixL().solve(error).squaredNorm();
+}
+
+Vec3 nees(const Vec6 &e, const Mat6 &p) {
+  return {quadratic<3>(e.head<3>(), p.topLeftCorner<3, 3>()),
+          quadratic<3>(e.tail<3>(), p.bottomRightCorner<3, 3>()),
+          quadratic<6>(e, p)};
+}
+
+struct Random {
+  std::mt19937_64 engine;
+  std::normal_distribution<double> normal;
+  explicit Random(std::uint64_t seed) : engine(seed) {}
+  double scalar() { return normal(engine); }
+  Vec3 vector() {
+    const double x = scalar();
+    const double y = scalar();
+    return {x, y, scalar()};
+  }
+};
+
+void selfTest() {
+  Pose estimate;
+  estimate.rotation = expRotation({.19, .2, -.3});
+  estimate.translation = {4, -2, 1};
+  Mat6 l = Mat6::Identity() * .05;
+  l(3, 0) = .031;
+  l(5, 1) = -.025;
+  l(2, 1) = .02;
+  const Mat6 p = l * l.transpose();
+  const Mat3 q = expRotation({.4, -.22, .31});
+  const Vec3 t(19, 20, 30);
+  Mat6 frame = Mat6::Identity();
+  frame.bottomRightCorner<3, 3>() = q;
+  auto reframe = [&](Pose x) {
+    x.rotation = q * x.rotation;
+    x.translation = q * x.translation + t;
+    return x;
+  };
+
+  Random rng(90210);
+  Vec3 averages = Vec3::Zero();
+  for (int i = 0; i < 6000; ++i) {
+    Vec6 z;
+    for (auto &value : z)
+      value = rng.scalar();
+    const Vec6 e = l * z;
+    Pose truth;
+    truth.rotation = estimate.rotation * expRotation(e.head<3>());
+    truth.translation = estimate.translation + e.tail<3>();
+    const auto measured = poseError(estimate, truth, 7, 7);
+    const Vec3 values = nees(measured, p);
+    if (!measured.isApprox(e, 1e-11) ||
+        std::abs(values.z() - z.squaredNorm()) > 1e-9 ||
+        !values.isApprox(
+            nees(poseError(reframe(estimate), reframe(truth), 7, 7),
+                 frame * p * frame.transpose()),
+            1e-11)) {
+      throw std::runtime_error(
+          "Error chart, whitening or frame invariance failed");
+    }
+    averages += values;
+  }
+  averages /= 6000;
+  if ((averages - Vec3(3, 3, 6)).cwiseAbs().maxCoeff() > .14) {
+    throw std::runtime_error("Gaussian NEES control failed");
+  }
+  auto rejects = [](auto operation) {
+    try {
+      operation();
+    } catch (const std::runtime_error &) {
+      return;
+    }
+    throw std::logic_error("Invalid diagnostic inputs were accepted");
+  };
+  rejects([&] { poseError(estimate, estimate, 6, 7); });
+  rejects([&] { nees(Vec6::Zero(), -p); });
+  rejects([&] {
+    Mat6 asymmetric = p;
+    asymmetric(0, 3) += 1;
+    nees(Vec6::Zero(), asymmetric);
+  });
+  // Инверсия углового знака сохраняет маргиналы, но изменяет полную норму.
+  Vec6 signed_error;
+  signed_error << .1, -.1, 0, .05, 0, .04;
+  const auto correct = nees(signed_error, p);
+  signed_error.head<3>() *= -1;
+  const auto flipped = nees(signed_error, p);
+  if (!correct.head<2>().isApprox(flipped.head<2>()) ||
+      std::abs(correct.z() - flipped.z()) < 1) {
+    throw std::runtime_error("Cross-covariance sign fixture failed");
+  }
+  std::cout << "PASS independent Gaussian NEES [rotation, position, pose] "
+            << averages.transpose() << " n=6000\n";
+}
+
+Pose truthAt(std::uint64_t stamp) {
+  const double seconds = static_cast<double>(stamp) * 1e-9;
+  Pose truth;
+  truth.translation = kVelocity * seconds + Vec3(.073, -.027, 1.046);
+  truth.rotation = expRotation(Vec3(.06, -.04, .13 + .16 * seconds));
+  return truth;
+}
+
+struct Target {
+  Vec3 world;
+  Vec3 normal;
+  int group;
+};
+
+std::vector<Target> environment(std::string_view scenario) {
+  std::vector<Target> targets;
+  auto add = [&](int axis, double offset, int group) {
+    const int first = (axis + 1) % 3;
+    const int second = (axis + 2) % 3;
+    for (int i = 0; i < (first == 2 ? 13 : 29); ++i) {
+      for (int j = 0; j < (second == 2 ? 13 : 29); ++j) {
+        Vec3 point;
+        point[axis] = offset;
+        point[first] = (first == 2 ? .187 : -2.713) + .19 * i;
+        point[second] = (second == 2 ? .187 : -2.713) + .19 * j;
+        targets.push_back({point, Vec3::Unit(axis), group});
+      }
+    }
+  };
+  if (scenario != "plane") {
+    add(1, -2.83, 1);
+    add(1, 2.91, 2);
+  }
+  if (scenario != "plane" && scenario != "corridor") {
+    add(0, -2.85, 3);
+    add(0, 2.93, 4);
+  }
+  if (scenario == "parallel")
+    add(2, kFloor + .12, 5);
+  // Последняя точка находится на полу и имеет stamp конца скана.
+  add(2, kFloor, 0);
+  return targets;
+}
+
+std::vector<ImuSample> imuSequence(int scans, Random &rng) {
+  std::vector<ImuSample> samples;
+  const Vec3 path_axis(.06, -.04, .13);
+  const double eps = 1e-5;
+  Vec3 gyro_bias = 1e-4 * rng.vector();
+  Vec3 accel_bias = 1e-3 * rng.vector();
+  for (int index = 0; index <= scans * 20; ++index) {
+    const auto stamp = kStep * static_cast<std::uint64_t>(index);
+    const Mat3 r = truthAt(stamp).rotation;
+    const Vec3 omega =
+        logRotation(
+            r.transpose() *
+            expRotation(path_axis + Vec3(0, 0, .16 * (index * kDt + eps)))) /
+        eps;
+    const Vec3 specific = r.transpose() * Vec3(0, 0, 9.80665);
+    ImuSample sample;
+    sample.timestamp_ns = stamp;
+    sample.angular_velocity_rps =
+        omega + gyro_bias + (.002 / std::sqrt(kDt)) * rng.vector();
+    sample.acceleration_mps2 =
+        specific + accel_bias + (.05 / std::sqrt(kDt)) * rng.vector();
+    samples.push_back(sample);
+    gyro_bias += (1e-4 * std::sqrt(kDt)) * rng.vector();
+    accel_bias += (1e-3 * std::sqrt(kDt)) * rng.vector();
+  }
+  return samples;
+}
+
+struct Inputs {
+  ImuState initial;
+  std::vector<ImuSample> imu;
+  std::vector<PointCloud> scans;
+  PointCloud world;
+  PointCloud surveyed;
+  PointCloud first_scan;
+};
+
+Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
+  Random initial_rng(seed * 8);
+  Random lidar_rng(seed * 8 + 1);
+  Random imu_rng(seed * 8 + 2);
+  Random shared_rng(seed * 8 + 3);
+  Random surveyed_rng(seed * 8 + 4);
+  Random first_rng(seed * 8 + 5);
+  const auto targets = environment(scenario);
+  Inputs data;
+  data.initial.pose = truthAt(0);
+  data.initial.pose.rotation *= expRotation(.015 * initial_rng.vector());
+  data.initial.pose.translation += .035 * initial_rng.vector();
+  data.initial.velocity = kVelocity + .025 * initial_rng.vector();
+  data.imu = imuSequence(scans, imu_rng);
+  for (const auto &target : targets) {
+    data.world.push_back({target.world, 0});
+    const double ds =
+        .012 * surveyed_rng.scalar() + .010 * (target.world.x() + .25);
+    data.surveyed.push_back({target.world + ds * target.normal, 0});
+    data.first_scan.push_back({truthAt(0).inverse().transform(target.world) +
+                                   kLidarStd * first_rng.vector(),
+                               0});
+  }
+  std::array<double, 6> offsets{};
+  for (int index = 0; index < scans; ++index) {
+    for (auto &offset : offsets) {
+      const double rho = scenario == "temporal" && index > 0 ? .9 : 0.;
+      offset =
+          rho * offset + std::sqrt(1 - rho * rho) * .018 * shared_rng.scalar();
+    }
+    auto &cloud = data.scans.emplace_back();
+    cloud.reserve(targets.size());
+    for (std::size_t j = 0; j < targets.size(); ++j) {
+      const auto stamp = static_cast<std::uint64_t>(index) * kScan +
+                         kScan * j / (targets.size() - 1);
+      const auto &target = targets[j];
+      const double offset = scenario == "shared" || scenario == "temporal"
+                                ? offsets[target.group]
+                                : 0.;
+      const auto local = truthAt(stamp).inverse().transform(
+          target.world + offset * target.normal);
+      cloud.push_back({local + kLidarStd * lidar_rng.vector(), stamp});
+    }
+  }
+  return data;
+}
+
+void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
+         std::string_view map, std::string_view variant) {
+  TightlyCoupledLioOptions opts;
+  opts.min_correspondences = 50;
+  opts.finalize_mode =
+      variant == "v1" ? FinalizeMode::full : FinalizeMode::dirty;
+  const bool b = variant == "b";
+  opts.checked_correction = opts.reset_covariance = opts.imu_model.midpoint = b;
+  opts.imu_model.discretization = b ? our_lio::ImuDiscretization::simpson
+                                    : our_lio::ImuDiscretization::legacy;
+  opts.frozen_map = map != "live";
+  opts.initial_covariance.diagonal() << Vec3::Constant(.015 * .015),
+      Vec3::Constant(.035 * .035), Vec3::Constant(.025 * .025),
+      Vec3::Constant(1e-8), Vec3::Constant(1e-6);
+  if (scenario == "mis-r")
+    opts.lidar_measurement.measurement_std = .01;
+  if (scenario == "mis-q") {
+    opts.eskf_noise.accel_noise_density *= .5;
+    opts.eskf_noise.gyro_noise_density *= .5;
+  }
+  TightlyCoupledLioOdometry odometry(opts);
+  PointCloud reference = data.first_scan;
+  if (map == "oracle" || map == "surveyed") {
+    reference = map == "oracle" ? data.world : data.surveyed;
+    const auto inverse = data.initial.pose.inverse();
+    for (auto &p : reference)
+      p.position = inverse.transform(p.position);
+  }
+  odometry.initialize(reference, data.initial);
+  ImuState previous = data.initial;
+  const auto truth_start = truthAt(0);
+  const Mat3 initial_frame =
+      data.initial.pose.rotation * truth_start.rotation.transpose();
+  const double yaw = std::atan2(initial_frame(1, 0), initial_frame(0, 0));
+  Pose gauge;
+  gauge.rotation = expRotation({0, 0, yaw});
+  gauge.translation =
+      data.initial.pose.translation - gauge.rotation * truth_start.translation;
+  for (std::size_t i = 0; i < data.scans.size(); ++i) {
+    const auto stamp = (i + 1) * kScan;
+    const auto &scan = data.scans[i];
+    const auto begin = data.imu.begin() + static_cast<std::ptrdiff_t>(20 * i);
+    const std::vector<ImuSample> imu(begin, begin + 21);
+    ErrorStateFilter prior(odometry.state(), odometry.covariance(),
+                           opts.eskf_noise, opts.imu_model);
+    if (odometry.state().timestamp_ns == imu.front().timestamp_ns) {
+      for (std::size_t k = 1; k < imu.size(); ++k)
+        prior.predict(imu[k - 1], imu[k]);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = odometry.process(scan, imu, stamp);
+    const double latency = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - started)
+                               .count();
+    const auto &state = odometry.state();
+    const bool aligned = state.timestamp_ns == stamp;
+    std::cout << scenario << ',' << seed << ',' << map << ',' << variant << ','
+              << i + 1 << ',' << stamp << ',' << state.timestamp_ns << ','
+              << result.success << ','
+              << static_cast<int>(result.correction_status) << ','
+              << result.lidar_linearization.correspondences << ',' << latency
+              << ',' << odometry.map().voxelCount();
+    if (!aligned) {
+      previous = state;
+      std::cout << ",,,,,,,,,,,,,,\n";
+      continue;
+    }
+    const auto truth = truthAt(stamp);
+    const auto e = poseError(state.pose, truth, state.timestamp_ns, stamp);
+    const double gauge_position =
+        (state.pose.translation - gauge.transform(truth.translation)).norm();
+    const double gauge_rotation = logRotation(state.pose.rotation.transpose() *
+                                              gauge.rotation * truth.rotation)
+                                      .norm();
+    const Mat6 p = odometry.covariance().topLeftCorner<6, 6>();
+    const auto n = nees(e, p);
+    const auto truth_relative =
+        truthAt(stamp - kScan).inverse().transform(truthAt(stamp).translation);
+    const double rpe_p =
+        (previous.pose.inverse().transform(state.pose.translation) -
+         truth_relative)
+            .norm();
+    const Mat3 relative =
+        previous.pose.rotation.transpose() * state.pose.rotation;
+    const Mat3 truth_r =
+        truthAt(stamp - kScan).rotation.transpose() * truthAt(stamp).rotation;
+    const double rpe_r = logRotation(relative.transpose() * truth_r).norm();
+    std::cout << ',' << e.tail<3>().norm() << ',' << e.head<3>().norm() << ',';
+    if (previous.timestamp_ns == stamp - kScan)
+      std::cout << rpe_p << ',' << rpe_r;
+    else
+      std::cout << ',';
+    std::cout << ',' << n.y() << ',' << n.x() << ',' << n.z() << ','
+              << p.bottomRightCorner<3, 3>().trace() << ','
+              << p.topLeftCorner<3, 3>().trace() << ',';
+    if (prior.state().timestamp_ns == stamp) {
+      const auto &pose = prior.state().pose;
+      const auto &point = scan.back().position;
+      Vec6 j;
+      j.head<3>() = point.cross(pose.rotation.transpose() * Vec3::UnitZ());
+      j.tail<3>() = Vec3::UnitZ();
+      const double r = pose.transform(point).z() - kFloor;
+      const double s = j.dot(prior.covariance().topLeftCorner<6, 6>() * j) +
+                       std::pow(opts.lidar_measurement.measurement_std, 2);
+      if (s > 0 && std::isfinite(s))
+        std::cout << r * r / s << ',' << r << ',' << s;
+      else
+        std::cout << ",,";
+    } else {
+      std::cout << ",,";
+    }
+    std::cout << ',' << gauge_position << ',' << gauge_rotation << '\n';
+    previous = state;
+  }
+}
+
+int boundedArg(const char *text, int minimum, int maximum) {
+  const std::string_view view(text);
+  int number = 0;
+  const auto parsed =
+      std::from_chars(view.data(), view.data() + view.size(), number);
+  if (parsed.ec != std::errc{} || parsed.ptr != view.data() + view.size() ||
+      number < minimum || number > maximum) {
+    throw std::runtime_error("Invalid count");
+  }
+  return number;
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
+    selfTest();
+    return 0;
+  }
+  if (argc < 3 || argc > 4) {
+    throw std::runtime_error(
+        "Usage: pose_consistency_benchmark RUNS SCANS [FIRST_SEED]");
+  }
+  const int runs = boundedArg(argv[1], 1, 4096);
+  const int scans = boundedArg(argv[2], 2, 100);
+  const int first_seed = argc == 4 ? boundedArg(argv[3], 1, 1'000'000) : 13001;
+  std::cout
+      << std::setprecision(17)
+      << "scenario,seed,map,variant,scan,truth_stamp_ns,estimate_stamp_ns,"
+         "accepted,status,"
+         "matches,latency_ms,voxels,position_m,rotation_rad,rpe_m,rpe_rad,nees_"
+         "position,"
+         "nees_rotation,nees_pose,trace_p_position_m2,trace_p_rotation_rad2,"
+         "oracle_nis_1d,"
+         "oracle_residual_m,oracle_s_m2,gauge_position_m,gauge_rotation_rad\n";
+  for (const auto scenario : {"iid", "shared", "temporal", "corridor", "plane",
+                              "parallel", "mis-r", "mis-q"}) {
+    for (int seed = first_seed; seed < first_seed + runs; ++seed) {
+      const auto inputs =
+          generate(scenario, static_cast<std::uint64_t>(seed), scans);
+      for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
+        for (const auto variant : {"v1", "dirty", "b"})
+          run(inputs, scenario, seed, map, variant);
+      }
+    }
+  }
+  return 0;
+} catch (const std::exception &error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

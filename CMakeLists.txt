@@ -760,3 +760,7 @@ add_executable(stationary_init_test tests/stationary_init_test.cpp)
 target_link_libraries(stationary_init_test PRIVATE our_lio_core)
 add_test(NAME stationary_init_test COMMAND stationary_init_test)
 add_test(NAME eskf_gaussian_nis_test COMMAND eskf_research_benchmark --nis-test)
+
+add_executable(pose_consistency_benchmark tests/pose_consistency_benchmark.cpp)
+target_link_libraries(pose_consistency_benchmark PRIVATE our_lio_core)
+add_test(NAME pose_consistency_math_test COMMAND pose_consistency_benchmark --self-test)
