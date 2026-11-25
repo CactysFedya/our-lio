@@ -189,12 +189,22 @@ std::vector<Target> environment(std::string_view scenario) {
   auto add = [&](int axis, double offset, int group) {
     const int first = (axis + 1) % 3;
     const int second = (axis + 2) % 3;
-    for (int i = 0; i < (first == 2 ? 13 : 29); ++i) {
-      for (int j = 0; j < (second == 2 ? 13 : 29); ++j) {
+    const auto extent = [&](int coordinate) {
+      return coordinate == 0 && scenario == "long" ? 73
+             : coordinate == 2                     ? 13
+                                                   : 29;
+    };
+    const auto origin = [&](int coordinate) {
+      return coordinate == 0 && scenario == "long" ? -6.893
+             : coordinate == 2                     ? .187
+                                                   : -2.713;
+    };
+    for (int i = 0; i < extent(first); ++i) {
+      for (int j = 0; j < extent(second); ++j) {
         Vec3 point;
         point[axis] = offset;
-        point[first] = (first == 2 ? .187 : -2.713) + .19 * i;
-        point[second] = (second == 2 ? .187 : -2.713) + .19 * j;
+        point[first] = origin(first) + .19 * i;
+        point[second] = origin(second) + .19 * j;
         Vec3 normal = Vec3::Unit(axis);
         if (scenario == "oblique" && group == 1) {
           const auto r = Eigen::AngleAxisd(.4, Vec3::UnitX());
@@ -213,7 +223,7 @@ std::vector<Target> environment(std::string_view scenario) {
   if (scenario != "plane" && scenario != "wall" && scenario != "oblique")
     add(1, 2.91, 2);
   if (scenario != "plane" && scenario != "corridor" && scenario != "wall" &&
-      scenario != "oblique" && scenario != "sparse") {
+      scenario != "oblique" && scenario != "sparse" && scenario != "long") {
     add(0, -2.85, 3);
     add(0, 2.93, 4);
   }
@@ -404,7 +414,12 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
   const bool c3 = variant.starts_with("it");
   const bool c4 = variant.starts_with("geo");
   const bool grouped = variant.starts_with("group");
-  const bool rank = variant.starts_with("rank") || c3 || c4 || grouped;
+  const bool c6 = variant.starts_with("obs");
+  const bool rank = variant.starts_with("rank") || c3 || c4 || grouped || c6;
+  if (c6)
+    opts.lidar_measurement.observability =
+        variant == "obs-project" ? our_lio::ObservabilityMode::scaled_project
+                                 : our_lio::ObservabilityMode::scaled_report;
   if (variant == "group-block")
     opts.lidar_measurement.correlation = our_lio::CorrelationMode::block;
   if (variant == "group-effective")
@@ -484,6 +499,7 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
     }
     our_lio::ScanProfile profile;
     profile.paired_diagnostics = true;
+    profile.surface_information = variant == "obs-diag";
     profile.fixed_pairs.reserve(scan.size());
     const auto started = std::chrono::steady_clock::now();
     const auto result = [&] {
@@ -512,7 +528,24 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
               << result.iteration_report.rematches << ','
               << result.iteration_report.rejected_rematches << ','
               << result.iteration_report.cost_initial << ','
-              << result.iteration_report.cost_final;
+              << result.iteration_report.cost_final << ','
+              << result.lidar_linearization.characteristic_lever_m << ','
+              << result.lidar_linearization.observable_directions << ','
+              << result.lidar_linearization.pose_information_eigenvalues[0]
+              << ','
+              << result.lidar_linearization.pose_information_eigenvalues[5]
+              << ',' << result.lidar_linearization.prior_whitened_information[0]
+              << ',' << result.lidar_linearization.prior_whitened_information[5]
+              << ',' << profile.surface_terms.size();
+    const auto &h = result.lidar_linearization.pose_information;
+    double peak_x = 0., peak_y = 0., peak_z = 0.;
+    for (const auto &surface : profile.surface_terms) {
+      peak_x = std::max(peak_x, surface.information(3, 3));
+      peak_y = std::max(peak_y, surface.information(4, 4));
+      peak_z = std::max(peak_z, surface.information(5, 5));
+    }
+    std::cout << ',' << h(3, 3) << ',' << h(4, 4) << ',' << h(5, 5) << ','
+              << peak_x << ',' << peak_y << ',' << peak_z;
     if (!aligned) {
       previous = state;
       std::cout << ",,,,,,,,,,,,,,\n";
@@ -796,6 +829,9 @@ int main(int argc, char **argv) try {
          "matches,latency_ms,voxels,valid_surfels,correct_pairs,floor_surfels,"
          "map_plane_rmse_m,floor_thickness_m,outside_floor_band,"
          "iterations,rematches,rejected_rematches,cost_initial,cost_final,"
+         "lever_m,observable,min_info,max_info,min_prior_info,max_prior_info,"
+         "surface_count,"
+         "info_x,info_y,info_z,peak_surfel_x,peak_surfel_y,peak_surfel_z,"
          "position_m,"
          "rotation_rad,rpe_m,rpe_rad,nees_"
          "position,"
@@ -805,7 +841,7 @@ int main(int argc, char **argv) try {
   const std::vector<std::string_view> scenarios =
       first_seed >= 23101
           ? std::vector<std::string_view>{"oblique", "sparse", "offset",
-                                          "polar"}
+                                          "polar", "long"}
           : std::vector<std::string_view>{"iid",      "shared", "temporal",
                                           "corridor", "plane",  "parallel",
                                           "mis-r",    "mis-q",  "wall"};
@@ -814,8 +850,8 @@ int main(int argc, char **argv) try {
       const auto inputs =
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
-        for (const auto variant : {"b", "rank", "geo-center", "group-block",
-                                   "group-effective", "group-mean"})
+        for (const auto variant :
+             {"b", "rank", "obs-diag", "obs-project", "group-block"})
           run(inputs, scenario, seed, map, variant);
       }
     }

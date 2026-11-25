@@ -2,6 +2,7 @@
 #include "our_lio/estimation/point_to_plane_measurement.hpp"
 
 #include <Eigen/Eigenvalues>
+#include <Eigen/Cholesky>
 
 #include <algorithm>
 #include <cmath>
@@ -248,7 +249,8 @@ PointToPlaneMeasurement::linearize(
     const PointCloud& scan,
     const VoxelMap& map,
     const Pose& pose,
-    const PointToPlaneMeasurementOptions& options
+    const PointToPlaneMeasurementOptions& options,
+    const Mat6* prior_pose_covariance
 ) {
     PointToPlaneLinearization result;
 
@@ -268,6 +270,11 @@ PointToPlaneMeasurement::linearize(
     MeasurementCovariance covariance(options);
     std::unordered_map<VoxelKey, SurfaceBlock, VoxelKeyHash> blocks;
     const bool grouped = options.correlation != CorrelationMode::iid;
+    const bool scaled = options.observability != ObservabilityMode::legacy;
+    const bool trace_surfaces = active_scan_profile && active_scan_profile->surface_information;
+    std::unordered_map<VoxelKey, SurfaceInformation, VoxelKeyHash> surfaces;
+    double weighted_range2 = 0.;
+    double weight_sum = 0.;
     const bool geometry = options.use_polar_noise || options.use_plane_center_covariance ||
                           options.use_plane_normal_covariance || options.use_soft_plane_geometry;
 
@@ -363,6 +370,20 @@ PointToPlaneMeasurement::linearize(
             jacobian.transpose() *
             residual;
 
+        if (scaled) {
+            weighted_range2 += information_weight * point.position.squaredNorm();
+            weight_sum += information_weight;
+        }
+        if (trace_surfaces) {
+            const auto& key = match->key;
+            auto [entry, inserted] = surfaces.try_emplace(key, SurfaceInformation{
+                {key.x,key.y,key.z}, Mat6::Zero(), 0});
+            (void)inserted;
+            const Vec6 j = jacobian.head<6>().transpose();
+            entry->second.information.noalias() += information_weight*j*j.transpose();
+            ++entry->second.pairs;
+        }
+
         if (grouped) {
             auto& block = blocks[match->key];
             const Vec6 j = jacobian.head<6>().transpose();
@@ -427,6 +448,14 @@ PointToPlaneMeasurement::linearize(
         a = (.5*(a+a.transpose())).eval();
     }
 
+    if (trace_surfaces) {
+        auto& output = active_scan_profile->surface_terms;
+        for (const auto& [_, surface] : surfaces) output.push_back(surface);
+        std::sort(output.begin(), output.end(), [](const auto& a, const auto& b) {
+            return a.voxel < b.voxel;
+        });
+    }
+
     if (result.correspondences == 0) {
         return result;
     }
@@ -454,10 +483,24 @@ PointToPlaneMeasurement::linearize(
             0
         );
 
-    Eigen::SelfAdjointEigenSolver<Mat6>
-        eigen_solver(
-            result.pose_information
-        );
+    Mat6 scale = Mat6::Identity();
+    if (scaled && weighted_range2 > 0. && weight_sum > 0.) {
+        result.characteristic_lever_m = std::sqrt(weighted_range2 / weight_sum);
+        scale.diagonal().head<3>().setConstant(1. / result.characteristic_lever_m);
+    }
+    const Mat6 spectrum_matrix = scaled
+        ? (scale * result.pose_information * scale).eval() : result.pose_information;
+    if (scaled && prior_pose_covariance) {
+        const Eigen::LLT<Mat6> factor(*prior_pose_covariance);
+        if (factor.info() == Eigen::Success) {
+            const Mat6 root = factor.matrixL();
+            Eigen::SelfAdjointEigenSolver<Mat6> prior_eig(
+                root.transpose() * result.pose_information * root, Eigen::EigenvaluesOnly);
+            if (prior_eig.info() == Eigen::Success)
+                result.prior_whitened_information = prior_eig.eigenvalues();
+        }
+    }
+    Eigen::SelfAdjointEigenSolver<Mat6> eigen_solver(spectrum_matrix);
 
     if (
         eigen_solver.info() !=
@@ -532,31 +575,23 @@ PointToPlaneMeasurement::linearize(
         result.observable_directions <
         6;
 
-    if (
-        options.project_degenerate_directions &&
-        result.degenerate
-    ) {
-        const Mat6 pose_normal =
-            result.normal_matrix.block<6, 6>(
-                0,
-                0
-            );
-
-        const Eigen::Matrix<double, 6, 1>
-            pose_gradient =
-                result.gradient.head<6>();
-
-        result.normal_matrix.block<6, 6>(
-            0,
-            0
-        ) =
-            result.pose_observability_projector *
-            pose_normal *
-            result.pose_observability_projector;
-
-        result.gradient.head<6>() =
-            result.pose_observability_projector *
-            pose_gradient;
+    const bool projected = options.project_degenerate_directions ||
+                           options.observability == ObservabilityMode::scaled_project;
+    if (projected && result.degenerate) {
+        if (scaled) {
+            Mat6 inverse_scale = Mat6::Identity();
+            inverse_scale.diagonal().head<3>().setConstant(result.characteristic_lever_m);
+            const Mat6 q = result.pose_observability_projector;
+            const Mat6 a = inverse_scale*q*spectrum_matrix*q*inverse_scale;
+            result.normal_matrix.topLeftCorner<6,6>() = .5*(a+a.transpose());
+            result.gradient.head<6>() = (inverse_scale*q*scale*result.gradient.head<6>()).eval();
+        } else {
+            const Mat6 pose_normal = result.normal_matrix.topLeftCorner<6,6>();
+            const Vec6 pose_gradient = result.gradient.head<6>();
+            result.normal_matrix.topLeftCorner<6,6>() =
+                result.pose_observability_projector * pose_normal * result.pose_observability_projector;
+            result.gradient.head<6>() = result.pose_observability_projector * pose_gradient;
+        }
     }
 
     return result;

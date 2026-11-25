@@ -29,9 +29,17 @@ struct SurfelObservation {
     double normalized_residual,persistent,transient,dynamic,trust_before,trust_after;
 };
 
+struct SurfaceInformation {
+    std::array<int,3> voxel;
+    Mat6 information;
+    std::size_t pairs;
+};
+
 struct ScanProfile {
     bool paired_diagnostics = false;
     bool surfel_history = false;
+    bool surface_information = false;
+    std::vector<SurfaceInformation> surface_terms;
     std::vector<FixedPlanePair> fixed_pairs;
     std::vector<SurfelObservation> history;
     double fixed_postfit_abs_sum_m = 0;

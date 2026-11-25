@@ -12,7 +12,10 @@ namespace our_lio {
 
 enum class CorrelationMode { iid, block, effective_count, group_mean };
 
+enum class ObservabilityMode { legacy, scaled_report, scaled_project };
+
 struct PointToPlaneMeasurementOptions {
+    ObservabilityMode observability = ObservabilityMode::legacy;
     CorrelationMode correlation = CorrelationMode::iid;
     double max_plane_distance = 0.50;
 
@@ -125,6 +128,8 @@ struct PointToPlaneLinearization {
     double information_condition_ratio = 0.0;
 
     bool degenerate = true;
+    double characteristic_lever_m = 1.;
+    Vec6 prior_whitened_information = Vec6::Zero();
 };
 
 class PointToPlaneMeasurement {
@@ -134,7 +139,8 @@ public:
         const PointCloud& scan,
         const VoxelMap& map,
         const Pose& pose,
-        const PointToPlaneMeasurementOptions& options = {}
+        const PointToPlaneMeasurementOptions& options = {},
+        const Mat6* prior_pose_covariance = nullptr
     );
 
     // Фиксированные пары и дисперсии в рамках одного локального решения MAP.

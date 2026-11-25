@@ -208,7 +208,8 @@ TightlyCoupledLioOdometry::process(
     if (iterated) {
         ScanTimer timer(ScanPhase::eskf);
         if (options_.lidar_measurement.project_degenerate_directions ||
-            options_.lidar_measurement.correlation != CorrelationMode::iid) {
+            options_.lidar_measurement.correlation != CorrelationMode::iid ||
+            options_.lidar_measurement.observability != ObservabilityMode::legacy) {
             result.correction_status = CorrectionStatus::invalid_measurement;
         } else {
             const Pose prior = filter.state().pose;
@@ -229,12 +230,14 @@ TightlyCoupledLioOdometry::process(
         linearization.correspondences = result.iteration_report.correspondences;
     } else {
         ScanTimer registration_timer(ScanPhase::registration);
+        const Mat6 p = filter.covariance().topLeftCorner<6,6>();
         result.lidar_linearization =
             PointToPlaneMeasurement::linearize(
                 result.deskew.cloud,
                 map_,
                 filter.state().pose,
-                options_.lidar_measurement
+                options_.lidar_measurement,
+                &p
             );
 
         registration_timer.stop();
