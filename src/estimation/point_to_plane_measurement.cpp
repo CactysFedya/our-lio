@@ -1,3 +1,4 @@
+#include "our_lio/common/scan_profile.hpp"
 #include "our_lio/estimation/point_to_plane_measurement.hpp"
 
 #include <Eigen/Eigenvalues>
@@ -173,6 +174,7 @@ PointToPlaneMeasurement::linearize(
             rotated +
             pose.translation;
 
+        ScanTimer lookup_timer(ScanPhase::registration_lookup);
         const auto match =
             map.findBestSurfelMatch(
                 point_world,
@@ -180,6 +182,8 @@ PointToPlaneMeasurement::linearize(
                 options.association
             );
 
+        lookup_timer.stop();
+        recordAssociation(0, match);
         if (!match.has_value()) {
             continue;
         }
@@ -258,6 +262,7 @@ PointToPlaneMeasurement::linearize(
             jacobian.transpose() *
             residual;
 
+        if (active_scan_profile) active_scan_profile->prefit_signed_sum_m += residual;
         residual_sum +=
             std::abs(
                 residual
@@ -430,6 +435,7 @@ PointToPlaneMeasurement::collectStabilityEvidence(
             point.position +
             corrected_pose.translation;
 
+        ScanTimer lookup_timer(ScanPhase::evidence_lookup);
         const auto match =
             map.findBestSurfelMatch(
                 point_world,
@@ -437,6 +443,8 @@ PointToPlaneMeasurement::collectStabilityEvidence(
                 options.temporal_association
             );
 
+        lookup_timer.stop();
+        recordAssociation(1, match);
         if (!match.has_value()) {
             continue;
         }
@@ -467,6 +475,10 @@ PointToPlaneMeasurement::collectStabilityEvidence(
          * This is raw post-fit geometric evidence for
          * the temporal model.
          */
+        if (active_scan_profile) {
+            active_scan_profile->postfit_signed_sum_m += residual;
+            active_scan_profile->postfit_abs_sum_m += std::abs(residual);
+        }
         evidence.add(
             match->key,
             residual,

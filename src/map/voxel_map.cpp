@@ -1,3 +1,4 @@
+#include "our_lio/common/scan_profile.hpp"
 #include "our_lio/map/voxel_map.hpp"
 
 #include <algorithm>
@@ -237,6 +238,7 @@ VoxelMap::insertStabilityAware(
                 point.position
             );
 
+        ScanTimer lookup_timer(ScanPhase::fusion_lookup);
         const auto match =
             findBestSurfelMatch(
                 point.position,
@@ -244,6 +246,8 @@ VoxelMap::insertStabilityAware(
                 options.association
             );
 
+        lookup_timer.stop();
+        recordAssociation(2, match);
         if (!match.has_value()) {
             ++result.unmatched_points;
 
@@ -715,6 +719,8 @@ VoxelMap::insertStabilityAware(
 }
 
 void VoxelMap::finalize() {
+    ScanTimer timer(ScanPhase::finalize);
+    if (active_scan_profile) active_scan_profile->finalize_visited += voxels_.size();
     constexpr std::size_t kMinPoints =
         6;
 
@@ -763,6 +769,7 @@ void VoxelMap::finalize() {
                 covariance.transpose()
             );
 
+        if (active_scan_profile) ++active_scan_profile->finalize_eigensolves;
         Eigen::SelfAdjointEigenSolver<Mat3>
             solver(
                 covariance
@@ -1165,6 +1172,7 @@ void VoxelMap::applyStabilityEvidence(
             continue;
         }
 
+        ScanTimer hmm_timer(ScanPhase::hmm);
         TemporalStabilityModel model(
             options
         );
@@ -1189,6 +1197,7 @@ void VoxelMap::applyStabilityEvidence(
             );
 
         ++voxel.stability_updates;
+        hmm_timer.stop();
 
         /*
          * Slow-timescale map persistence.
@@ -1197,6 +1206,7 @@ void VoxelMap::applyStabilityEvidence(
          * calculated above. Update long-term map trust
          * exactly once for the same physical scan.
          */
+        ScanTimer persistence_timer(ScanPhase::persistence);
         MapPersistenceState persistence(
             persistence_options
         );
@@ -1211,6 +1221,7 @@ void VoxelMap::applyStabilityEvidence(
             );
 
         ++voxel.map_persistence_updates;
+        persistence_timer.stop();
 
         voxel.has_stability_scan =
             true;
@@ -1268,12 +1279,15 @@ VoxelMap::filterMapUpdateCloud(
         const auto& point :
         world_cloud
     ) {
+        ScanTimer lookup_timer(ScanPhase::fusion_lookup);
         const auto match =
             findBestSurfelMatch(
                 point.position,
                 max_plane_distance
             );
 
+        lookup_timer.stop();
+        recordAssociation(2, match);
         if (!match.has_value()) {
             ++result.unmatched_points;
 
