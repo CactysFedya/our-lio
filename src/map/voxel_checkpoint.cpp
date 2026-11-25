@@ -9,7 +9,8 @@
 namespace our_lio {
 namespace {
 using namespace checkpoint;
-constexpr std::uint64_t format=0x4f4c564d00000001ULL;
+constexpr std::uint64_t legacy_format=0x4f4c564d00000001ULL;
+constexpr std::uint64_t eigensupport_format=0x4f4c564d00000002ULL;
 void keyOut(std::ostream& o,const VoxelKey& k) {put(o,k.x);put(o,k.y);put(o,k.z);}
 VoxelKey keyIn(std::istream& i) {return {get<int>(i),get<int>(i),get<int>(i)};}
 void probabilities(std::ostream& o,const StabilityProbabilities& p) {
@@ -51,7 +52,8 @@ std::size_t count(std::istream& i) {
 }  // namespace
 
 void VoxelMap::saveCheckpoint(std::ostream& o) const {
-    put(o,format);put(o,voxel_size_);put(o,observation_scan_);put(o,voxels_.size());
+    put(o,plane_validity_==PlaneValidity::legacy?legacy_format:eigensupport_format);
+    put(o,voxel_size_);put(o,observation_scan_);put(o,voxels_.size());
     for (const auto& key:sortedKeys(voxels_)) {
         const auto& v=voxels_.at(key);
         keyOut(o,key);matrix(o,v.sum);matrix(o,v.sum_outer);put(o,v.count);put(o,v.weight_sum);
@@ -76,9 +78,10 @@ void VoxelMap::saveCheckpoint(std::ostream& o) const {
 }
 
 void VoxelMap::loadCheckpoint(std::istream& i) {
-    if(get<std::uint64_t>(i)!=format || get<double>(i)!=voxel_size_)
-        throw std::runtime_error("Checkpoint format or voxel size mismatch");
-    VoxelMap next(voxel_size_,finalize_mode_);
+    const auto expected=plane_validity_==PlaneValidity::legacy?legacy_format:eigensupport_format;
+    if(get<std::uint64_t>(i)!=expected || get<double>(i)!=voxel_size_)
+        throw std::runtime_error("Checkpoint format, plane criterion or voxel size mismatch");
+    VoxelMap next(voxel_size_,finalize_mode_,plane_validity_);
     next.observation_scan_=get<std::uint64_t>(i);
     const auto n=count(i);
     next.voxels_.reserve(n);

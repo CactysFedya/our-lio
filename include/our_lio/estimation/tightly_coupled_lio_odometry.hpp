@@ -16,6 +16,7 @@ namespace our_lio {
 struct TightlyCoupledLioOptions {
     double voxel_size = 0.40;
     FinalizeMode finalize_mode = FinalizeMode::full;
+    PlaneValidity plane_validity = PlaneValidity::legacy;
 
     EskfNoise eskf_noise;
     ImuModelOptions imu_model;

@@ -764,3 +764,7 @@ add_test(NAME eskf_gaussian_nis_test COMMAND eskf_research_benchmark --nis-test)
 add_executable(pose_consistency_benchmark tests/pose_consistency_benchmark.cpp)
 target_link_libraries(pose_consistency_benchmark PRIVATE our_lio_core)
 add_test(NAME pose_consistency_math_test COMMAND pose_consistency_benchmark --self-test)
+
+add_executable(plane_eigensupport_test tests/plane_eigensupport_test.cpp)
+target_link_libraries(plane_eigensupport_test PRIVATE our_lio_core)
+add_test(NAME plane_eigensupport_test COMMAND plane_eigensupport_test)

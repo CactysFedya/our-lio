@@ -3,12 +3,16 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 
+#include "our_lio/common/scan_profile.hpp"
+
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string_view>
@@ -193,11 +197,11 @@ std::vector<Target> environment(std::string_view scenario) {
       }
     }
   };
-  if (scenario != "plane") {
+  if (scenario != "plane")
     add(1, -2.83, 1);
+  if (scenario != "plane" && scenario != "wall")
     add(1, 2.91, 2);
-  }
-  if (scenario != "plane" && scenario != "corridor") {
+  if (scenario != "plane" && scenario != "corridor" && scenario != "wall") {
     add(0, -2.85, 3);
     add(0, 2.93, 4);
   }
@@ -292,13 +296,90 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
   return data;
 }
 
+struct GeometryMetrics {
+  std::size_t surfels = 0;
+  std::size_t correctPairs = 0;
+  std::size_t floorSurfels = 0;
+  double rmse = 0;
+  double thickness = 0;
+  std::size_t falseFloorLayerSurfels = 0;
+};
+
+GeometryMetrics geometryMetrics(const our_lio::VoxelMap &map,
+                                const std::vector<Target> &targets,
+                                const our_lio::ScanProfile &profile) {
+  std::array<const Target *, 6> planes{};
+  for (const auto &target : targets)
+    planes[target.group] = &target;
+  const auto classify = [&](const Vec3 &point, const Vec3 &normal) {
+    int label = -1;
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto *plane : planes) {
+      if (!plane || std::abs(plane->normal.dot(normal)) < .9)
+        continue;
+      const double distance = std::abs(plane->normal.dot(point - plane->world));
+      if (distance < best) {
+        best = distance;
+        label = plane->group;
+      }
+    }
+    return std::pair{label, best};
+  };
+  GeometryMetrics out;
+  for (const auto &pair : profile.fixed_pairs) {
+    const auto [label, distance] = classify(pair.center, pair.normal);
+    if (label == targets.at(pair.point_index).group && distance < .15)
+      ++out.correctPairs;
+  }
+
+  std::vector<double> floor_errors;
+  double squares = 0.;
+  const auto surfels = map.surfelSnapshot();
+  out.surfels = surfels.size();
+  std::size_t classified = 0;
+  for (const auto &surfel : surfels) {
+    const auto [label, distance] = classify(surfel.mean, surfel.normal);
+    if (label >= 0) {
+      ++classified;
+      squares += distance * distance;
+    }
+    const auto &center = surfel.mean;
+    if (label == 0 && std::abs(center.x()) < 2. && std::abs(center.y()) < 2. &&
+        distance < .30) {
+      floor_errors.push_back(center.z() - kFloor);
+    }
+  }
+  out.floorSurfels = floor_errors.size();
+  out.rmse = classified ? std::sqrt(squares / classified)
+                        : std::numeric_limits<double>::quiet_NaN();
+  if (floor_errors.empty()) {
+    out.thickness = std::numeric_limits<double>::quiet_NaN();
+  } else {
+    std::sort(floor_errors.begin(), floor_errors.end());
+    const auto last = static_cast<double>(floor_errors.size() - 1);
+    out.thickness = floor_errors[static_cast<std::size_t>(.95 * last)] -
+                    floor_errors[static_cast<std::size_t>(.05 * last)];
+    if (planes[5] == nullptr) {
+      for (const double error : floor_errors) {
+        // Диагностический счётчик surfel за пределами основной полосы.
+        out.falseFloorLayerSurfels += std::abs(error) > .08;
+      }
+    }
+  }
+  return out;
+}
+
 void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
          std::string_view map, std::string_view variant) {
   TightlyCoupledLioOptions opts;
   opts.min_correspondences = 50;
-  opts.finalize_mode =
-      variant == "v1" ? FinalizeMode::full : FinalizeMode::dirty;
-  const bool b = variant == "b";
+  opts.finalize_mode = variant == "v1" || variant == "c1-full"
+                           ? FinalizeMode::full
+                           : FinalizeMode::dirty;
+  const bool c1 = variant == "c1" || variant == "c1-full";
+  if (c1)
+    opts.plane_validity = our_lio::PlaneValidity::eigensupport;
+  const bool b = variant == "b" || c1;
   opts.checked_correction = opts.reset_covariance = opts.imu_model.midpoint = b;
   opts.imu_model.discretization = b ? our_lio::ImuDiscretization::simpson
                                     : our_lio::ImuDiscretization::legacy;
@@ -321,6 +402,7 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
       p.position = inverse.transform(p.position);
   }
   odometry.initialize(reference, data.initial);
+  const auto targets = environment(scenario);
   ImuState previous = data.initial;
   const auto truth_start = truthAt(0);
   const Mat3 initial_frame =
@@ -341,11 +423,21 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
       for (std::size_t k = 1; k < imu.size(); ++k)
         prior.predict(imu[k - 1], imu[k]);
     }
+    our_lio::ScanProfile profile;
+    profile.paired_diagnostics = true;
+    profile.fixed_pairs.reserve(scan.size());
     const auto started = std::chrono::steady_clock::now();
-    const auto result = odometry.process(scan, imu, stamp);
+    const auto result = [&] {
+      our_lio::ScanProfileScope scope(&profile);
+      return odometry.process(scan, imu, stamp);
+    }();
     const double latency = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - started)
                                .count();
+    GeometryMetrics geometry;
+    if (result.deskew.cloud.size() == scan.size()) {
+      geometry = geometryMetrics(odometry.map(), targets, profile);
+    }
     const auto &state = odometry.state();
     const bool aligned = state.timestamp_ns == stamp;
     std::cout << scenario << ',' << seed << ',' << map << ',' << variant << ','
@@ -353,7 +445,10 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
               << result.success << ','
               << static_cast<int>(result.correction_status) << ','
               << result.lidar_linearization.correspondences << ',' << latency
-              << ',' << odometry.map().voxelCount();
+              << ',' << odometry.map().voxelCount() << ',' << geometry.surfels
+              << ',' << geometry.correctPairs << ',' << geometry.floorSurfels
+              << ',' << geometry.rmse << ',' << geometry.thickness << ','
+              << geometry.falseFloorLayerSurfels;
     if (!aligned) {
       previous = state;
       std::cout << ",,,,,,,,,,,,,,\n";
@@ -437,18 +532,20 @@ int main(int argc, char **argv) try {
       << std::setprecision(17)
       << "scenario,seed,map,variant,scan,truth_stamp_ns,estimate_stamp_ns,"
          "accepted,status,"
-         "matches,latency_ms,voxels,position_m,rotation_rad,rpe_m,rpe_rad,nees_"
+         "matches,latency_ms,voxels,valid_surfels,correct_pairs,floor_surfels,"
+         "map_plane_rmse_m,floor_thickness_m,outside_floor_band,position_m,"
+         "rotation_rad,rpe_m,rpe_rad,nees_"
          "position,"
          "nees_rotation,nees_pose,trace_p_position_m2,trace_p_rotation_rad2,"
          "oracle_nis_1d,"
          "oracle_residual_m,oracle_s_m2,gauge_position_m,gauge_rotation_rad\n";
   for (const auto scenario : {"iid", "shared", "temporal", "corridor", "plane",
-                              "parallel", "mis-r", "mis-q"}) {
+                              "parallel", "mis-r", "mis-q", "wall"}) {
     for (int seed = first_seed; seed < first_seed + runs; ++seed) {
       const auto inputs =
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
-        for (const auto variant : {"v1", "dirty", "b"})
+        for (const auto variant : {"v1", "dirty", "b", "c1", "c1-full"})
           run(inputs, scenario, seed, map, variant);
       }
     }

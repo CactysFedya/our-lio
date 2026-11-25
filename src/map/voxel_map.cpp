@@ -105,9 +105,11 @@ SurfelEvidenceAccumulator::entries() const noexcept {
 
 VoxelMap::VoxelMap(
     const double voxel_size,
-    const FinalizeMode finalize_mode
+    const FinalizeMode finalize_mode,
+    const PlaneValidity plane_validity
 )
-    : voxel_size_(voxel_size), finalize_mode_(finalize_mode) {}
+    : voxel_size_(voxel_size), finalize_mode_(finalize_mode),
+      plane_validity_(plane_validity) {}
 
 VoxelMap::Accumulator& VoxelMap::geometryVoxel(const VoxelKey& key) {
     auto [entry, created] = voxels_.try_emplace(key);
@@ -739,7 +741,7 @@ void VoxelMap::finalize() {
     dirty_keys_.clear();
 }
 
-void VoxelMap::rebuildSurfel(Accumulator& voxel) {
+void VoxelMap::rebuildSurfel(Accumulator& voxel) const {
     constexpr std::size_t kMinPoints = 6;
     /*
      * Rebuild derived geometry only.
@@ -783,6 +785,10 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) {
             covariance.transpose()
         );
 
+    if (plane_validity_ == PlaneValidity::eigensupport && !covariance.allFinite()) {
+        return;
+    }
+
     if (active_scan_profile) ++active_scan_profile->finalize_eigensolves;
     Eigen::SelfAdjointEigenSolver<Mat3>
         solver(
@@ -798,6 +804,13 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) {
 
     const auto eigenvalues =
         solver.eigenvalues();
+
+    if (plane_validity_ == PlaneValidity::eigensupport) {
+        // Допускаем отрицательное собственное значение только в пределах ошибки моментов.
+        const double moment_scale = std::max(mean.squaredNorm(), covariance.norm());
+        const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * moment_scale;
+        if (!eigenvalues.allFinite() || eigenvalues(0) < -roundoff) return;
+    }
 
     const auto eigenvectors =
         solver.eigenvectors();
@@ -843,6 +856,18 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) {
         )
     ) {
         return;
+    }
+
+    if (plane_validity_ == PlaneValidity::eigensupport) {
+        // Порог поддержки задан в метрах и масштабируется с размером вокселя.
+        const double gap_std_m = 0.06 * voxel_size_;
+        const double area_std_m = 0.075 * voxel_size_;
+        const double max_normal_std_m = 0.0875 * voxel_size_;
+        if (l1 - l0 < gap_std_m * gap_std_m ||
+            std::sqrt(l1 * l2) < area_std_m * area_std_m ||
+            l0 > std::min(0.10 * l1, max_normal_std_m * max_normal_std_m)) {
+            return;
+        }
     }
 
     Surfel surfel;

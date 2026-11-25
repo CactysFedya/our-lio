@@ -19,6 +19,7 @@ enum class ScanPhase {
 struct FixedPlanePair {
     Vec3 local, center, normal;
     double prefit;
+    std::size_t point_index;
 };
 struct SurfelObservation {
     int x,y,z;

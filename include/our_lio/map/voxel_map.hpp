@@ -343,12 +343,14 @@ struct MapFusionResult {
 };
 
 enum class FinalizeMode { full, dirty };
+enum class PlaneValidity { legacy, eigensupport };
 
 class VoxelMap {
 public:
     explicit VoxelMap(
         double voxel_size,
-        FinalizeMode finalize_mode = FinalizeMode::full
+        FinalizeMode finalize_mode = FinalizeMode::full,
+        PlaneValidity plane_validity = PlaneValidity::legacy
     );
 
     void clear();
@@ -519,11 +521,12 @@ private:
 
     // Список ключей сохраняет корректность при копировании и rehash карты.
     Accumulator& geometryVoxel(const VoxelKey& key);
-    static void rebuildSurfel(Accumulator& voxel);
+    void rebuildSurfel(Accumulator& voxel) const;
 
     std::uint64_t observation_scan_ = 0;
     double voxel_size_;
     FinalizeMode finalize_mode_;
+    PlaneValidity plane_validity_;
     std::vector<VoxelKey> dirty_keys_;
 
     std::unordered_map<
