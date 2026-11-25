@@ -768,3 +768,7 @@ add_test(NAME pose_consistency_math_test COMMAND pose_consistency_benchmark --se
 add_executable(plane_eigensupport_test tests/plane_eigensupport_test.cpp)
 target_link_libraries(plane_eigensupport_test PRIVATE our_lio_core)
 add_test(NAME plane_eigensupport_test COMMAND plane_eigensupport_test)
+
+add_executable(iterated_map_test tests/iterated_map_test.cpp)
+target_link_libraries(iterated_map_test PRIVATE our_lio_core)
+add_test(NAME iterated_map_test COMMAND iterated_map_test)

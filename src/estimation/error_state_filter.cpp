@@ -528,6 +528,108 @@ CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, co
     return CorrectionStatus::accepted;
 }
 
+CorrectionStatus ErrorStateFilter::correctIterated(
+    const std::function<IteratedModel(const Pose&)>& build, IteratedOptions options,
+    std::size_t minimum_pairs, IteratedReport& report
+) {
+    report = {};
+    if (!validState(state_)) return CorrectionStatus::invalid_prediction;
+    if (options.max_iterations == 0 || options.max_iterations > 20)
+        return CorrectionStatus::invalid_measurement;
+    CheckedFactor prior;
+    auto status = prior.compute(covariance_, CorrectionStatus::invalid_prior);
+    if (status != CorrectionStatus::accepted) return status;
+    Mat15 information;
+    if (!prior.inverse(information)) return CorrectionStatus::inaccurate_solve;
+
+    auto model = build(state_.pose);
+    if (model.indices.size() < minimum_pairs) return CorrectionStatus::insufficient_correspondences;
+    const auto valid = [](const IteratedSystem& m) {
+        return std::isfinite(m.cost) && m.cost >= 0. && m.gradient.allFinite()
+            && validNormalMatrix(m.information);
+    };
+    const auto total = [&](const IteratedSystem& m, const Vec15& x) {
+        return m.cost + .5 * x.dot(information * x);
+    };
+    auto candidate = state_;
+    auto current = model.evaluate(candidate.pose);
+    if (!valid(current)) return CorrectionStatus::invalid_measurement;
+    report.cost_initial = current.cost;
+    Vec15 x = Vec15::Zero();
+    Mat15 chart = Mat15::Identity();
+    CheckedFactor solver;
+    for (unsigned iteration = 0; iteration < options.max_iterations; ++iteration) {
+        chart.topLeftCorner<3, 3>() = rightErrorResetJacobian(x.head<3>());
+        const Mat15 h = information + chart.transpose() * current.information * chart;
+        status = solver.compute(h, CorrectionStatus::invalid_posterior);
+        if (status != CorrectionStatus::accepted) return status;
+        Vec15 step;
+        if (!solver.step(-(information*x + chart.transpose()*current.gradient), step))
+            return CorrectionStatus::inaccurate_solve;
+
+        const double before = total(current, x);
+        if (step.norm() < 1e-8) break;
+        bool accepted = false;
+        for (double scale = 1.; scale >= 1./128.; scale *= .5) {
+            const Vec15 trial = x + scale*step;
+            if (trial.head<3>().norm() >= 3.141592653589793) continue;
+            const auto state = injected(state_, trial);
+            if (!validState(state)) continue;
+            auto next = model.evaluate(state.pose);
+            if (valid(next) && total(next, trial) <= before) {
+                x = trial;
+                candidate = state;
+                current = std::move(next);
+                ++report.steps;
+                accepted = true;
+                break;
+            }
+        }
+        if (!accepted) {
+            if (report.steps == 0) return CorrectionStatus::invalid_candidate;
+            break;
+        }
+        if (before - total(current, x) <= 1e-10 * std::max(1., before)) break;
+        if (options.rematch && iteration+1 < options.max_iterations) {
+            auto refreshed = build(candidate.pose);
+            std::size_t overlap = 0;
+            auto a = model.indices.begin(), b = refreshed.indices.begin();
+            while (a != model.indices.end() && b != refreshed.indices.end()) {
+                if (*a == *b) { ++overlap; ++a; ++b; }
+                else if (*a < *b) ++a;
+                else ++b;
+            }
+            if (refreshed.indices.size() >= minimum_pairs && overlap >= .90*model.indices.size()) {
+                auto next = refreshed.evaluate(candidate.pose);
+                if (valid(next) && next.cost <= current.cost) {
+                    model = std::move(refreshed);
+                    current = std::move(next);
+                    ++report.rematches;
+                    continue;
+                }
+            }
+            ++report.rejected_rematches;
+        }
+    }
+    chart.topLeftCorner<3, 3>() = rightErrorResetJacobian(x.head<3>());
+    status = solver.compute(information + chart.transpose()*current.information*chart,
+                            CorrectionStatus::invalid_posterior);
+    if (status != CorrectionStatus::accepted) return status;
+    Mat15 posterior;
+    if (!solver.inverse(posterior)) return CorrectionStatus::inaccurate_solve;
+    posterior = resetCovariance(posterior, x.head<3>());
+    CheckedFactor final_check;
+    status = final_check.compute(posterior, CorrectionStatus::invalid_posterior);
+    if (status != CorrectionStatus::accepted) return status;
+    report.cost_final = total(current, x);
+    report.correspondences = model.indices.size();
+    report.final_system = current;
+    if (model.record) model.record(state_.pose);
+    state_ = candidate;
+    covariance_ = posterior;
+    return CorrectionStatus::accepted;
+}
+
 CorrectionStatus ErrorStateFilter::correctResetOnly(const Mat15& normal_matrix,
                                                      const Vec15& gradient) {
     // Изолированная абляция B2: тот же MAP solve, что в V1.

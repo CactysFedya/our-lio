@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 namespace our_lio {
 
@@ -436,6 +437,73 @@ PointToPlaneMeasurement::linearize(
     }
 
     return result;
+}
+
+IteratedModel PointToPlaneMeasurement::makeIteratedModel(
+    const PointCloud& scan, const VoxelMap& map, const Pose& match_pose,
+    const Pose& prior_pose, const PointToPlaneMeasurementOptions& options
+) {
+    struct Factor {
+        Vec3 local, center, normal;
+        double precision;
+        std::size_t index;
+        VoxelKey key;
+    };
+    IteratedModel model;
+    auto factors = std::make_shared<std::vector<Factor>>();
+    factors->reserve(scan.size());
+    model.indices.reserve(scan.size());
+    const double sensor_variance = options.measurement_std * options.measurement_std;
+    const double huber_delta = options.huber_delta;
+    const auto loss = [huber_delta](double residual) {
+        const double a = std::abs(residual);
+        return a <= huber_delta ? .5 * a*a : huber_delta * (a-.5*huber_delta);
+    };
+    // Одинаковый штраф за каждую потерянную точку во всех наборах соответствий.
+    const double missing_cost = loss(options.max_plane_distance) / sensor_variance;
+    for (std::size_t i = 0; i < scan.size(); ++i) {
+        const auto& local = scan[i].position;
+        const auto world = match_pose.transform(local);
+        const auto match = map.findBestSurfelMatch(world, options.max_plane_distance, options.association);
+        if (!match) continue;
+        const auto& s = match->surfel;
+        const double geometric = options.use_soft_plane_geometry
+            ? geometryVariance(s, prior_pose.transform(local) - s.mean, sensor_variance) : 0.;
+        const double precision = stabilityWeight(s, options) / (effectiveVariance(s, options) + geometric);
+        if (!(precision > 0.) || !std::isfinite(precision)) continue;
+        model.indices.push_back(i);
+        factors->push_back({local, s.mean, s.normal, precision, i, match->key});
+    }
+    const double penalty = (scan.size()-factors->size()) * missing_cost;
+    model.evaluate = [factors, loss, huber_delta, penalty](const Pose& pose) {
+        IteratedSystem result;
+        result.cost = penalty;
+        Mat6 h = Mat6::Zero();
+        Vec6 b = Vec6::Zero();
+        for (const auto& f : *factors) {
+            const double residual = f.normal.dot(pose.transform(f.local) - f.center);
+            const double weight = f.precision*huberWeight(residual, huber_delta);
+            Vec6 jacobian;
+            jacobian.head<3>() = f.local.cross(pose.rotation.transpose()*f.normal);
+            jacobian.tail<3>() = f.normal;
+            h.noalias() += weight * jacobian * jacobian.transpose();
+            b += weight * residual * jacobian;
+            result.cost += f.precision*loss(residual);
+        }
+        result.information.topLeftCorner<6,6>() = h;
+        result.gradient.head<6>() = b;
+        return result;
+    };
+    model.record = [factors](const Pose& prior) {
+        if (!active_scan_profile || !active_scan_profile->paired_diagnostics) return;
+        for (const auto& factor : *factors) {
+            const double residual = factor.normal.dot(prior.transform(factor.local) - factor.center);
+            active_scan_profile->fixed_prefit_abs_sum_m += std::abs(residual);
+            active_scan_profile->fixed_pairs.push_back({factor.local,factor.center,factor.normal,
+                residual, factor.index, {factor.key.x, factor.key.y, factor.key.z}});
+        }
+    };
+    return model;
 }
 
 SurfelEvidenceAccumulator

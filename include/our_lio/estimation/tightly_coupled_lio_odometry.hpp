@@ -22,6 +22,7 @@ struct TightlyCoupledLioOptions {
     ImuModelOptions imu_model;
     bool checked_correction = false;
     bool reset_covariance = false;
+    IteratedOptions iterated;
     bool frozen_map = false;
 
     Mat15 initial_covariance =
@@ -71,6 +72,7 @@ struct TightlyCoupledLioResult {
     bool success = false;
     CorrectionStatus correction_status = CorrectionStatus::not_attempted;
     bool prediction_committed = false;
+    IteratedReport iteration_report;
 
     Pose predicted_pose;
     Pose corrected_pose;

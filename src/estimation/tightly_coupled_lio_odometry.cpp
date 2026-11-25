@@ -87,14 +87,16 @@ TightlyCoupledLioOdometry::process(
         return result;
     }
 
-    if (options_.checked_correction &&
+    const bool iterated = options_.iterated.max_iterations != 0;
+    const bool checked = options_.checked_correction || iterated;
+    if (checked &&
         (imu_samples.front().timestamp_ns!=state_.timestamp_ns ||
          imu_samples.back().timestamp_ns!=reference_timestamp_ns ||
          reference_timestamp_ns<=state_.timestamp_ns)) {
         result.correction_status=CorrectionStatus::invalid_prediction;
         return result;
     }
-    if (options_.checked_correction) {
+    if (checked) {
         for (std::size_t i=0;i<imu_samples.size();++i) {
             const auto& sample=imu_samples[i];
             if (!sample.acceleration_mps2.allFinite() || !sample.angular_velocity_rps.allFinite() ||
@@ -149,12 +151,12 @@ TightlyCoupledLioOdometry::process(
     }
 
     imu_timer.stop();
-    if (options_.checked_correction && !filter.validPrediction()) {
+    if (checked && !filter.validPrediction()) {
         result.correction_status=CorrectionStatus::invalid_prediction;
         return result;
     }
     const auto retainPrediction = [&] {
-        if (!options_.checked_correction) return;
+        if (!checked) return;
         state_=filter.state();
         covariance_=filter.covariance();
         result.covariance=covariance_;
@@ -203,48 +205,72 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
-    ScanTimer registration_timer(ScanPhase::registration);
-    result.lidar_linearization =
-        PointToPlaneMeasurement::linearize(
-            result.deskew.cloud,
-            map_,
-            filter.state().pose,
-            options_.lidar_measurement
-        );
-
-    registration_timer.stop();
-    if (
-        result.lidar_linearization.correspondences <
-        options_.min_correspondences
-    ) {
-        result.correction_status=CorrectionStatus::insufficient_correspondences;
-        retainPrediction();
-        return result;
-    }
-
-    /*
-     * ------------------------------------------------
-     * 5. Direct LiDAR residual -> ESKF update
-     * ------------------------------------------------
-     */
-
-    ScanTimer eskf_timer(ScanPhase::eskf);
-    if (options_.checked_correction) {
-        result.correction_status=filter.correctChecked(result.lidar_linearization.normal_matrix,
-                                                       result.lidar_linearization.gradient,
-                                                       options_.reset_covariance);
-        if (result.correction_status!=CorrectionStatus::accepted) {
+    if (iterated) {
+        ScanTimer timer(ScanPhase::eskf);
+        if (options_.lidar_measurement.project_degenerate_directions) {
+            result.correction_status = CorrectionStatus::invalid_measurement;
+        } else {
+            const Pose prior = filter.state().pose;
+            result.correction_status = filter.correctIterated([&](const Pose& pose) {
+                ScanTimer registration(ScanPhase::registration);
+                return PointToPlaneMeasurement::makeIteratedModel(
+                    result.deskew.cloud, map_, pose, prior, options_.lidar_measurement);
+            }, options_.iterated, options_.min_correspondences, result.iteration_report);
+        }
+        if (result.correction_status != CorrectionStatus::accepted) {
             retainPrediction();
             return result;
         }
-    } else if (options_.reset_covariance) {
-        result.correction_status=filter.correctResetOnly(result.lidar_linearization.normal_matrix,
-                                                         result.lidar_linearization.gradient);
-        if (result.correction_status!=CorrectionStatus::accepted) return result;
+        auto& linearization = result.lidar_linearization;
+        linearization.normal_matrix = result.iteration_report.final_system.information;
+        linearization.gradient = result.iteration_report.final_system.gradient;
+        linearization.pose_information = linearization.normal_matrix.topLeftCorner<6,6>();
+        linearization.correspondences = result.iteration_report.correspondences;
     } else {
-        filter.correctLinearizedLeastSquares(result.lidar_linearization.normal_matrix,
-                                             result.lidar_linearization.gradient);
-        result.correction_status=CorrectionStatus::accepted;
+        ScanTimer registration_timer(ScanPhase::registration);
+        result.lidar_linearization =
+            PointToPlaneMeasurement::linearize(
+                result.deskew.cloud,
+                map_,
+                filter.state().pose,
+                options_.lidar_measurement
+            );
+
+        registration_timer.stop();
+        if (
+            result.lidar_linearization.correspondences <
+            options_.min_correspondences
+        ) {
+            result.correction_status=CorrectionStatus::insufficient_correspondences;
+            retainPrediction();
+            return result;
+        }
+
+        /*
+         * ------------------------------------------------
+         * 5. Direct LiDAR residual -> ESKF update
+         * ------------------------------------------------
+         */
+
+        ScanTimer legacy_eskf_timer(ScanPhase::eskf);
+        if (options_.checked_correction) {
+            result.correction_status=filter.correctChecked(result.lidar_linearization.normal_matrix,
+                                                           result.lidar_linearization.gradient,
+                                                           options_.reset_covariance);
+            if (result.correction_status!=CorrectionStatus::accepted) {
+                retainPrediction();
+                return result;
+            }
+        } else if (options_.reset_covariance) {
+            result.correction_status=filter.correctResetOnly(result.lidar_linearization.normal_matrix,
+                                                             result.lidar_linearization.gradient);
+            if (result.correction_status!=CorrectionStatus::accepted) return result;
+        } else {
+            filter.correctLinearizedLeastSquares(result.lidar_linearization.normal_matrix,
+                                                 result.lidar_linearization.gradient);
+            result.correction_status=CorrectionStatus::accepted;
+        }
+
     }
 
     /*
@@ -253,7 +279,6 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
-    eskf_timer.stop();
     state_ =
         filter.state();
 

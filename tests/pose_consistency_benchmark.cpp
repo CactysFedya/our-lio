@@ -394,7 +394,12 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
   const bool c1 = variant == "c1" || variant == "c1-full";
   if (c1)
     opts.plane_validity = our_lio::PlaneValidity::eigensupport;
-  const bool rank = variant.starts_with("rank");
+  const bool c3 = variant.starts_with("it");
+  const bool rank = variant.starts_with("rank") || c3;
+  if (c3) {
+    opts.iterated.max_iterations = static_cast<unsigned>(variant[2] - '0');
+    opts.iterated.rematch = variant.ends_with("-rematch");
+  }
   if (rank)
     opts.plane_validity = our_lio::PlaneValidity::rank;
   opts.lidar_measurement.use_soft_plane_geometry =
@@ -749,7 +754,9 @@ int main(int argc, char **argv) try {
       << "scenario,seed,map,variant,scan,truth_stamp_ns,estimate_stamp_ns,"
          "accepted,status,"
          "matches,latency_ms,voxels,valid_surfels,correct_pairs,floor_surfels,"
-         "map_plane_rmse_m,floor_thickness_m,outside_floor_band,position_m,"
+         "map_plane_rmse_m,floor_thickness_m,outside_floor_band,"
+         "iterations,rematches,rejected_rematches,cost_initial,cost_final,"
+         "position_m,"
          "rotation_rad,rpe_m,rpe_rad,nees_"
          "position,"
          "nees_rotation,nees_pose,trace_p_position_m2,trace_p_rotation_rad2,"
@@ -767,7 +774,8 @@ int main(int argc, char **argv) try {
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
         for (const auto variant :
-             {"b", "c1", "rank", "rank-full", "rank-soft", "rank-soft-full"})
+             {"b", "rank", "it1", "it2", "it3", "it5", "it1-rematch",
+              "it2-rematch", "it3-rematch", "it5-rematch"})
           run(inputs, scenario, seed, map, variant);
       }
     }

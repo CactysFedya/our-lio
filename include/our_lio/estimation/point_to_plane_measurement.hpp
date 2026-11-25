@@ -128,6 +128,11 @@ public:
         const PointToPlaneMeasurementOptions& options = {}
     );
 
+    // Фиксированные пары и дисперсии в рамках одного локального решения MAP.
+    [[nodiscard]] static IteratedModel makeIteratedModel(
+        const PointCloud& scan, const VoxelMap& map, const Pose& match_pose,
+        const Pose& prior_pose, const PointToPlaneMeasurementOptions& options);
+
     /*
      * Collect post-fit evidence only.
      *

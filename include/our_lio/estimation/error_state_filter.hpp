@@ -4,6 +4,8 @@
 #include "our_lio/imu/imu_propagator.hpp"
 
 #include <Eigen/Core>
+#include <functional>
+#include <vector>
 
 namespace our_lio {
 
@@ -54,6 +56,33 @@ enum class CorrectionStatus {
 // Якобиан log(Exp(-delta) Exp(delta + epsilon)) по epsilon при epsilon=0.
 [[nodiscard]] Mat3 rightErrorResetJacobian(const Vec3& delta);
 
+struct IteratedSystem {
+    Mat15 information = Mat15::Zero();
+    Vec15 gradient = Vec15::Zero();
+    double cost = 0.0;
+};
+
+struct IteratedModel {
+    std::vector<std::size_t> indices;
+    std::function<IteratedSystem(const Pose&)> evaluate;
+    std::function<void(const Pose&)> record;
+};
+
+struct IteratedOptions {
+    unsigned max_iterations = 0;
+    bool rematch = false;
+};
+
+struct IteratedReport {
+    unsigned steps = 0;
+    unsigned rematches = 0;
+    unsigned rejected_rematches = 0;
+    double cost_initial = 0.0;
+    double cost_final = 0.0;
+    std::size_t correspondences = 0;
+    IteratedSystem final_system;
+};
+
 class ErrorStateFilter {
 public:
     explicit ErrorStateFilter(
@@ -84,6 +113,9 @@ public:
     [[nodiscard]] CorrectionStatus correctResetOnly(
         const Mat15& normal_matrix, const Vec15& gradient);
     [[nodiscard]] bool validPrediction() const;
+    [[nodiscard]] CorrectionStatus correctIterated(
+        const std::function<IteratedModel(const Pose&)>& build, IteratedOptions options,
+        std::size_t minimum_pairs, IteratedReport& report);
 
     [[nodiscard]]
     const ImuState& state() const noexcept;
