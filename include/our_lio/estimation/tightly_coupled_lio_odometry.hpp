@@ -139,6 +139,9 @@ public:
     [[nodiscard]]
     bool initialized() const noexcept;
 
+    void saveCheckpoint(std::ostream& out) const;
+    void loadCheckpoint(std::istream& in);
+
 private:
     [[nodiscard]]
     static PointCloud transformCloud(

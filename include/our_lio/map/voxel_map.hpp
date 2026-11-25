@@ -1,5 +1,7 @@
 #pragma once
 
+#include <iosfwd>
+
 #include "our_lio/common/types.hpp"
 #include "our_lio/map/candidate_voxel.hpp"
 #include "our_lio/stability/temporal_stability.hpp"
@@ -380,6 +382,8 @@ public:
     );
 
     void finalize();
+    void saveCheckpoint(std::ostream& out) const;
+    void loadCheckpoint(std::istream& in);
 
     /*
      * Compatibility API used by existing

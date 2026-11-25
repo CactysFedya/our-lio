@@ -80,6 +80,7 @@ public:
     std::uint64_t lastSeenScan() const noexcept;
 
 private:
+    friend class VoxelMap;
     GeometryCandidateOptions options_;
 
     bool has_observation_ = false;

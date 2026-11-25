@@ -726,3 +726,6 @@ if(OUR_LIO_BUILD_ROS2)
 
 endif()
 
+
+# Снимки квалификации. Алгоритм оценки V1 сохраняется.
+target_sources(our_lio_core PRIVATE src/map/voxel_checkpoint.cpp src/estimation/lio_checkpoint.cpp)
