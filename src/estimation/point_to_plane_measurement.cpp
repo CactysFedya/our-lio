@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <unordered_map>
 
 namespace our_lio {
 
@@ -110,6 +111,79 @@ double geometryVariance(const Surfel& surfel, const Vec3& displacement, double s
         (surfel.effective_observations * gap * gap);
 }
 
+struct PlaneParameterCovariance {
+    double center_normal = 0.;
+    Mat3 direction = Mat3::Zero();
+    bool valid = true;
+};
+
+class MeasurementCovariance {
+public:
+    explicit MeasurementCovariance(const PointToPlaneMeasurementOptions& options)
+        : options_(options), sensor_(options.measurement_std * options.measurement_std) {}
+
+    double variance(const SurfelMatch& match, const Vec3& local, const Pose& pose) {
+        const auto& surfel = match.surfel;
+        const Vec3 displacement = pose.transform(local) - surfel.mean;
+        double r = effectiveVariance(surfel, options_);
+        if (options_.use_polar_noise && local.squaredNorm() > 1e-16) {
+            const auto ray = local.normalized();
+            const auto local_normal = pose.rotation.transpose() * surfel.normal;
+            const double cosine2 = std::clamp(std::pow(ray.dot(local_normal),2), 0., 1.);
+            const double tangential = local.squaredNorm() *
+                options_.lidar_angle_std_rad * options_.lidar_angle_std_rad;
+            r += sensor_ * (cosine2-1.) + tangential * (1.-cosine2);
+        }
+        if (options_.use_plane_center_covariance || options_.use_plane_normal_covariance) {
+            auto [entry, inserted] = planes_.try_emplace(match.key);
+            if (inserted) entry->second = fitCovariance(surfel);
+            const auto& p = entry->second;
+            if (!p.valid) return std::numeric_limits<double>::infinity();
+            r += p.center_normal + displacement.dot(p.direction * displacement);
+        }
+        if (options_.use_soft_plane_geometry)
+            r += geometryVariance(surfel, displacement, sensor_);
+        return std::max(r, options_.min_variance);
+    }
+
+private:
+    PlaneParameterCovariance fitCovariance(const Surfel& surfel) const {
+        PlaneParameterCovariance result;
+        const double n = std::min(double(surfel.observations), surfel.effective_observations);
+        if (!(n > 1.)) {
+            result.valid = false;
+            return result;
+        }
+        const double center_variance = options_.map_point_std_m * options_.map_point_std_m / n;
+        if (options_.use_plane_center_covariance) result.center_normal = center_variance;
+        if (!options_.use_plane_normal_covariance) return result;
+
+        const Eigen::SelfAdjointEigenSolver<Mat3> eig(surfel.covariance);
+        if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite()) {
+            result.valid = false;
+            return result;
+        }
+        const auto l = eig.eigenvalues().cwiseMax(0.);
+        const double floor = 32.*Eigen::NumTraits<double>::epsilon() *
+            std::max(surfel.mean.squaredNorm(), l[2]);
+        for (int j = 1; j < 3; ++j) {
+            const double gap = l[j]-l[0];
+            if (!(gap > floor)) {
+                result.valid = false;
+                return result;
+            }
+            const auto direction = eig.eigenvectors().col(j);
+            result.direction.noalias() += center_variance*l[j]/(gap*gap) *
+                direction*direction.transpose();
+        }
+        return result;
+    }
+
+    const PointToPlaneMeasurementOptions& options_;
+    double sensor_;
+    std::unordered_map<VoxelKey, PlaneParameterCovariance, VoxelKeyHash> planes_;
+};
+
 double stabilityWeight(
     const Surfel& surfel,
     const PointToPlaneMeasurementOptions& options
@@ -181,6 +255,9 @@ PointToPlaneMeasurement::linearize(
     double std_sum = 0.0;
 
     double stability_weight_sum = 0.0;
+    MeasurementCovariance covariance(options);
+    const bool geometry = options.use_polar_noise || options.use_plane_center_covariance ||
+                          options.use_plane_normal_covariance || options.use_soft_plane_geometry;
 
     for (const auto& point : scan) {
         const Vec3 rotated =
@@ -237,16 +314,10 @@ PointToPlaneMeasurement::linearize(
         ) =
             normal.transpose();
 
-        const double effective_variance =
-            effectiveVariance(
-                surfel,
-                options
-            );
-
-        const double geometry_variance = options.use_soft_plane_geometry
-            ? geometryVariance(surfel, point_world - surfel.mean, sensor_variance) : 0.0;
-        if (!std::isfinite(geometry_variance)) continue;
-        const double total_variance = effective_variance + geometry_variance;
+        const double total_variance = geometry
+            ? covariance.variance(*match, point.position, pose)
+            : effectiveVariance(surfel, options);
+        if (!(total_variance > 0.) || !std::isfinite(total_variance)) continue;
         const double effective_std = std::sqrt(total_variance);
 
         const double robust_weight =
@@ -461,15 +532,15 @@ IteratedModel PointToPlaneMeasurement::makeIteratedModel(
     };
     // Одинаковый штраф за каждую потерянную точку во всех наборах соответствий.
     const double missing_cost = loss(options.max_plane_distance) / sensor_variance;
+    MeasurementCovariance covariance(options);
     for (std::size_t i = 0; i < scan.size(); ++i) {
         const auto& local = scan[i].position;
         const auto world = match_pose.transform(local);
         const auto match = map.findBestSurfelMatch(world, options.max_plane_distance, options.association);
         if (!match) continue;
         const auto& s = match->surfel;
-        const double geometric = options.use_soft_plane_geometry
-            ? geometryVariance(s, prior_pose.transform(local) - s.mean, sensor_variance) : 0.;
-        const double precision = stabilityWeight(s, options) / (effectiveVariance(s, options) + geometric);
+        const double precision = stabilityWeight(s, options) /
+            covariance.variance(*match, local, prior_pose);
         if (!(precision > 0.) || !std::isfinite(precision)) continue;
         model.indices.push_back(i);
         factors->push_back({local, s.mean, s.normal, precision, i, match->key});

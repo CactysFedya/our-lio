@@ -772,3 +772,7 @@ add_test(NAME plane_eigensupport_test COMMAND plane_eigensupport_test)
 add_executable(iterated_map_test tests/iterated_map_test.cpp)
 target_link_libraries(iterated_map_test PRIVATE our_lio_core)
 add_test(NAME iterated_map_test COMMAND iterated_map_test)
+
+add_executable(geometry_covariance_test tests/geometry_covariance_test.cpp)
+target_link_libraries(geometry_covariance_test PRIVATE our_lio_core)
+add_test(NAME geometry_covariance_test COMMAND geometry_covariance_test)

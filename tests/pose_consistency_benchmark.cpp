@@ -304,7 +304,14 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
                                 : 0.;
       const auto local = truthAt(stamp).inverse().transform(
           target.world + offset * target.normal);
-      cloud.push_back({local + kLidarStd * lidar_rng.vector(), stamp});
+      Vec3 noise = kLidarStd * lidar_rng.vector();
+      if (scenario == "polar") {
+        const Vec3 ray = local.normalized();
+        const Vec3 angular = lidar_rng.vector();
+        noise = ray * noise.dot(ray) +
+                .001 * local.norm() * (angular - ray * angular.dot(ray));
+      }
+      cloud.push_back({local + noise, stamp});
     }
   }
   return data;
@@ -395,7 +402,16 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
   if (c1)
     opts.plane_validity = our_lio::PlaneValidity::eigensupport;
   const bool c3 = variant.starts_with("it");
-  const bool rank = variant.starts_with("rank") || c3;
+  const bool c4 = variant.starts_with("geo");
+  const bool rank = variant.starts_with("rank") || c3 || c4;
+  opts.lidar_measurement.use_polar_noise =
+      variant == "geo-polar" || variant == "geo-all" || variant == "geo-it3";
+  opts.lidar_measurement.use_plane_center_covariance =
+      variant == "geo-center" || variant == "geo-all" || variant == "geo-it3";
+  opts.lidar_measurement.use_plane_normal_covariance =
+      variant == "geo-normal" || variant == "geo-all" || variant == "geo-it3";
+  if (variant == "geo-it3")
+    opts.iterated.max_iterations = 3;
   if (c3) {
     opts.iterated.max_iterations = static_cast<unsigned>(variant[2] - '0');
     opts.iterated.rematch = variant.ends_with("-rematch");
@@ -483,7 +499,10 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
               << ',' << odometry.map().voxelCount() << ',' << geometry.surfels
               << ',' << geometry.correctPairs << ',' << geometry.floorSurfels
               << ',' << geometry.rmse << ',' << geometry.thickness << ','
-              << geometry.falseFloorLayerSurfels;
+              << geometry.falseFloorLayerSurfels
+              << ',' << result.iteration_report.steps << ',' << result.iteration_report.rematches
+              << ',' << result.iteration_report.rejected_rematches
+              << ',' << result.iteration_report.cost_initial << ',' << result.iteration_report.cost_final;
     if (!aligned) {
       previous = state;
       std::cout << ",,,,,,,,,,,,,,\n";
@@ -524,8 +543,19 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
       j.head<3>() = point.cross(pose.rotation.transpose() * Vec3::UnitZ());
       j.tail<3>() = Vec3::UnitZ();
       const double r = pose.transform(point).z() - kFloor;
-      const double s = j.dot(prior.covariance().topLeftCorner<6, 6>() * j) +
-                       std::pow(opts.lidar_measurement.measurement_std, 2);
+      double r_sensor = std::pow(opts.lidar_measurement.measurement_std, 2);
+      if (opts.lidar_measurement.use_polar_noise) {
+        const double cos2 = std::pow(
+            point.normalized().dot(pose.rotation.transpose() * Vec3::UnitZ()),
+            2);
+        r_sensor =
+            r_sensor * cos2 +
+            std::pow(opts.lidar_measurement.lidar_angle_std_rad * point.norm(),
+                     2) *
+                (1. - cos2);
+      }
+      const double s =
+          j.dot(prior.covariance().topLeftCorner<6, 6>() * j) + r_sensor;
       if (s > 0 && std::isfinite(s))
         std::cout << r * r / s << ',' << r << ',' << s;
       else
@@ -764,7 +794,8 @@ int main(int argc, char **argv) try {
          "oracle_residual_m,oracle_s_m2,gauge_position_m,gauge_rotation_rad\n";
   const std::vector<std::string_view> scenarios =
       first_seed >= 23101
-          ? std::vector<std::string_view>{"oblique", "sparse", "offset"}
+          ? std::vector<std::string_view>{"oblique", "sparse", "offset",
+                                          "polar"}
           : std::vector<std::string_view>{"iid",      "shared", "temporal",
                                           "corridor", "plane",  "parallel",
                                           "mis-r",    "mis-q",  "wall"};
@@ -774,8 +805,8 @@ int main(int argc, char **argv) try {
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
         for (const auto variant :
-             {"b", "rank", "it1", "it2", "it3", "it5", "it1-rematch",
-              "it2-rematch", "it3-rematch", "it5-rematch"})
+             {"b", "rank", "it3", "geo-polar", "geo-center", "geo-normal",
+              "geo-all", "geo-it3"})
           run(inputs, scenario, seed, map, variant);
       }
     }

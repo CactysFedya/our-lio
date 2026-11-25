@@ -22,6 +22,12 @@ struct PointToPlaneMeasurementOptions {
     // Независимая экспериментальная поправка дисперсии от ошибки нормали.
     bool use_soft_plane_geometry = false;
 
+    bool use_polar_noise = false;
+    bool use_plane_center_covariance = false;
+    bool use_plane_normal_covariance = false;
+    double lidar_angle_std_rad = .001;
+    double map_point_std_m = .02;
+
     double min_variance = 1e-8;
 
     double max_variance = 1.0;
