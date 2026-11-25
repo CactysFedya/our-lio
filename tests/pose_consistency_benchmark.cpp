@@ -880,10 +880,10 @@ int main(int argc, char **argv) try {
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
         for (const auto variant :
-             {"b", "rank", "recheck-legacy", "recheck-innovation",
-              "recheck-support", "recheck-ambiguity", "recheck-all",
-              "recheck-geom-legacy", "recheck-geom-innovation",
-              "recheck-it3-legacy", "recheck-it3-innovation"})
+             {"v1", "dirty", "b", "rank", "rank-full", "it1", "it3",
+              "geo-center", "geo-normal", "group-effective", "obs-diag",
+              "obs-project", "recheck-innovation", "recheck-geom-innovation",
+              "recheck-it3-innovation"})
           run(inputs, scenario, seed, map, variant);
       }
     }
