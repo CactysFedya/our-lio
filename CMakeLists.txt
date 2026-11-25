@@ -755,3 +755,7 @@ target_sources(our_lio_core PRIVATE src/estimation/imu_discretization.cpp)
 add_executable(imu_midpoint_test tests/imu_midpoint_test.cpp)
 target_link_libraries(imu_midpoint_test PRIVATE our_lio_core)
 add_test(NAME imu_midpoint_test COMMAND imu_midpoint_test)
+
+add_executable(stationary_init_test tests/stationary_init_test.cpp)
+target_link_libraries(stationary_init_test PRIVATE our_lio_core)
+add_test(NAME stationary_init_test COMMAND stationary_init_test)
