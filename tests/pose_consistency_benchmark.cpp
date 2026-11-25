@@ -206,8 +206,9 @@ std::vector<Target> environment(std::string_view scenario) {
         point[first] = origin(first) + .19 * i;
         point[second] = origin(second) + .19 * j;
         Vec3 normal = Vec3::Unit(axis);
-        if (scenario == "oblique" && group == 1) {
-          const auto r = Eigen::AngleAxisd(.4, Vec3::UnitX());
+        if ((scenario == "oblique" || scenario == "crease") && group == 1) {
+          const auto r =
+              Eigen::AngleAxisd(scenario == "crease" ? .68 : .4, Vec3::UnitX());
           const Vec3 pivot(0, offset, kFloor);
           point = pivot + r * (point - pivot);
           normal = r * normal;
@@ -220,15 +221,17 @@ std::vector<Target> environment(std::string_view scenario) {
   };
   if (scenario != "plane")
     add(1, -2.83, 1);
-  if (scenario != "plane" && scenario != "wall" && scenario != "oblique")
+  if (scenario != "plane" && scenario != "wall" && scenario != "oblique" &&
+      scenario != "crease" && scenario != "slide")
     add(1, 2.91, 2);
   if (scenario != "plane" && scenario != "corridor" && scenario != "wall" &&
-      scenario != "oblique" && scenario != "sparse" && scenario != "long") {
+      scenario != "oblique" && scenario != "sparse" && scenario != "long" &&
+      scenario != "crease" && scenario != "slide") {
     add(0, -2.85, 3);
     add(0, 2.93, 4);
   }
-  if (scenario == "parallel")
-    add(2, kFloor + .12, 5);
+  if (scenario == "parallel" || scenario == "microgap")
+    add(2, kFloor + (scenario == "microgap" ? .058 : .12), 5);
   // Последняя точка находится на полу и имеет stamp конца скана.
   add(2, kFloor, 0);
   return targets;
@@ -285,6 +288,8 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
   data.initial.pose.translation += .035 * initial_rng.vector();
   if (scenario == "offset")
     data.initial.pose.translation += Vec3(.16, .11, .07);
+  if (scenario == "slide")
+    data.initial.pose.translation += Vec3(.12, .0, .0);
   data.initial.velocity = kVelocity + .025 * initial_rng.vector();
   data.imu = imuSequence(scans, imu_rng);
   for (const auto &target : targets) {
@@ -415,7 +420,28 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
   const bool c4 = variant.starts_with("geo");
   const bool grouped = variant.starts_with("group");
   const bool c6 = variant.starts_with("obs");
-  const bool rank = variant.starts_with("rank") || c3 || c4 || grouped || c6;
+  const bool c2new = variant.starts_with("recheck");
+  const bool rank =
+      variant.starts_with("rank") || c3 || c4 || grouped || c6 || c2new;
+  if (c2new) {
+    opts.lidar_measurement.gate_tangent_support =
+        variant.ends_with("-support") || variant.ends_with("-all");
+    opts.lidar_measurement.reject_ambiguous_planes =
+        variant.ends_with("-ambiguity") || variant.ends_with("-all");
+    opts.lidar_measurement.rank_normalized_innovation =
+        variant.find("innovation") != std::string_view::npos ||
+        variant.ends_with("-all");
+    if (variant.starts_with("recheck-geom")) {
+      opts.lidar_measurement.use_plane_center_covariance = true;
+      opts.lidar_measurement.use_plane_normal_covariance = true;
+    }
+    if (variant.starts_with("recheck-it3")) {
+      opts.iterated = {3, true};
+    } else {
+      opts.lidar_measurement.observability =
+          our_lio::ObservabilityMode::scaled_report;
+    }
+  }
   if (c6)
     opts.lidar_measurement.observability =
         variant == "obs-project" ? our_lio::ObservabilityMode::scaled_project
@@ -499,7 +525,8 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
     }
     our_lio::ScanProfile profile;
     profile.paired_diagnostics = true;
-    profile.surface_information = variant == "obs-diag";
+    profile.surface_information =
+        variant == "obs-diag" || variant.starts_with("recheck");
     profile.fixed_pairs.reserve(scan.size());
     const auto started = std::chrono::steady_clock::now();
     const auto result = [&] {
@@ -839,7 +866,9 @@ int main(int argc, char **argv) try {
          "oracle_nis_1d,"
          "oracle_residual_m,oracle_s_m2,gauge_position_m,gauge_rotation_rad\n";
   const std::vector<std::string_view> scenarios =
-      first_seed >= 23101
+      first_seed >= 37101
+          ? std::vector<std::string_view>{"microgap", "crease", "slide", "long"}
+      : first_seed >= 23101
           ? std::vector<std::string_view>{"oblique", "sparse", "offset",
                                           "polar", "long"}
           : std::vector<std::string_view>{"iid",      "shared", "temporal",
@@ -851,7 +880,10 @@ int main(int argc, char **argv) try {
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
         for (const auto variant :
-             {"b", "rank", "obs-diag", "obs-project", "group-block"})
+             {"b", "rank", "recheck-legacy", "recheck-innovation",
+              "recheck-support", "recheck-ambiguity", "recheck-all",
+              "recheck-geom-legacy", "recheck-geom-innovation",
+              "recheck-it3-legacy", "recheck-it3-innovation"})
           run(inputs, scenario, seed, map, variant);
       }
     }

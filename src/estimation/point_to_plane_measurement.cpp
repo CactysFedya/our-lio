@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace our_lio {
@@ -195,6 +196,77 @@ struct SurfaceBlock {
     Vec6 iid_gradient = Vec6::Zero();
 };
 
+bool experimentalAssociation(const PointToPlaneMeasurementOptions& options) {
+    return options.gate_tangent_support || options.rank_normalized_innovation ||
+           options.reject_ambiguous_planes;
+}
+
+std::optional<SurfelMatch> associateGeometry(
+    const Vec3& local, const Vec3& world, const Mat3& rotation, const VoxelMap& map,
+    const PointToPlaneMeasurementOptions& options, const Mat6* prior,
+    MeasurementCovariance& covariance
+) {
+    if ((options.rank_normalized_innovation || options.reject_ambiguous_planes) && !prior) {
+        throw std::invalid_argument("Innovation association requires a prior covariance");
+    }
+    const auto candidates = map.surfelCandidates(world);
+    std::array<double, 27> nll;
+    nll.fill(std::numeric_limits<double>::infinity());
+    double best_score = std::numeric_limits<double>::infinity();
+    std::size_t best = candidates.size;
+    const double variance = options.measurement_std * options.measurement_std;
+    for (std::size_t i = 0; i < candidates.size; ++i) {
+        const auto& [key, surface] = candidates.entries[i];
+        const Vec3 delta = world - surface->mean;
+        const double residual = surface->normal.dot(delta);
+        if (std::abs(residual) > options.max_plane_distance) continue;
+        if (options.gate_tangent_support) {
+            const double edge = map.voxelSize();
+            const Vec3 low = edge * Vec3(key.x, key.y, key.z);
+            const Vec3 projected = world - residual * surface->normal;
+            const Vec3 outside = (low - projected).cwiseMax(
+                projected - (low + Vec3::Constant(edge))).cwiseMax(0.);
+            // 99% для трёх независимых компонент ошибки датчика.
+            if (outside.squaredNorm() > 11.3448667301 * variance) continue;
+        }
+        if (options.rank_normalized_innovation || options.reject_ambiguous_planes) {
+            Vec6 jacobian;
+            jacobian.head<3>() = local.cross(rotation.transpose()*surface->normal);
+            jacobian.tail<3>() = surface->normal;
+            const bool fitted = options.use_polar_noise || options.use_plane_normal_covariance ||
+                                options.use_plane_center_covariance || options.use_soft_plane_geometry;
+            const double r = fitted ? covariance.variance({key,*surface}, local, {rotation,world-rotation*local})
+                : effectiveVariance(*surface, options) + geometryVariance(*surface, delta, variance);
+            const double innovation = jacobian.dot(*prior * jacobian) + r;
+            if (!(innovation > 0.0) || !std::isfinite(innovation)) continue;
+            const double nis = residual * residual / innovation;
+            if (options.rank_normalized_innovation && nis > 6.63489660102) continue;
+            nll[i] = nis + std::log(innovation / variance);
+        }
+        const double score = options.rank_normalized_innovation
+            ? nll[i] : std::abs(residual) + 0.05 * delta.norm();
+        if (score < best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    if (best == candidates.size) return std::nullopt;
+    const auto& [key, surface] = candidates.entries[best];
+    if (options.reject_ambiguous_planes) {
+        for (std::size_t i = 0; i < candidates.size; ++i) {
+            if (i == best || nll[i] - nll[best] >= 2.*std::log(3.)) continue;
+            const auto* other = candidates.entries[i].second;
+            const Vec3 dc = surface->mean - other->mean;
+            const double cos_angle = std::abs(surface->normal.dot(other->normal));
+            const double offset = std::max(std::abs(other->normal.dot(dc)),
+                                           std::abs(surface->normal.dot(dc)));
+            // Соседние куски одной плоскости не считают конкурирующими гипотезами.
+            if (cos_angle < .984807753 || offset > 2.*options.measurement_std) return std::nullopt;
+        }
+    }
+    return SurfelMatch{key, *surface};
+}
+
 double stabilityWeight(
     const Surfel& surfel,
     const PointToPlaneMeasurementOptions& options
@@ -288,12 +360,10 @@ PointToPlaneMeasurement::linearize(
             pose.translation;
 
         ScanTimer lookup_timer(ScanPhase::registration_lookup);
-        const auto match =
-            map.findBestSurfelMatch(
-                point_world,
-                options.max_plane_distance,
-                options.association
-            );
+        const auto match = experimentalAssociation(options)
+            ? associateGeometry(point.position, point_world, pose.rotation, map, options,
+                                prior_pose_covariance, covariance)
+            : map.findBestSurfelMatch(point_world, options.max_plane_distance, options.association);
 
         lookup_timer.stop();
         recordAssociation(0, match);
@@ -599,11 +669,12 @@ PointToPlaneMeasurement::linearize(
 
 IteratedModel PointToPlaneMeasurement::makeIteratedModel(
     const PointCloud& scan, const VoxelMap& map, const Pose& match_pose,
-    const Pose& prior_pose, const PointToPlaneMeasurementOptions& options
+    const Pose& prior_pose, const PointToPlaneMeasurementOptions& options,
+    const Mat6* prior_pose_covariance
 ) {
     struct Factor {
         Vec3 local, center, normal;
-        double precision;
+        double precision, standard_deviation, stability;
         std::size_t index;
         VoxelKey key;
     };
@@ -623,14 +694,18 @@ IteratedModel PointToPlaneMeasurement::makeIteratedModel(
     for (std::size_t i = 0; i < scan.size(); ++i) {
         const auto& local = scan[i].position;
         const auto world = match_pose.transform(local);
-        const auto match = map.findBestSurfelMatch(world, options.max_plane_distance, options.association);
+        const auto match = experimentalAssociation(options)
+            ? associateGeometry(local, world, match_pose.rotation, map, options,
+                                prior_pose_covariance, covariance)
+            : map.findBestSurfelMatch(world, options.max_plane_distance, options.association);
         if (!match) continue;
         const auto& s = match->surfel;
-        const double precision = stabilityWeight(s, options) /
-            covariance.variance(*match, local, prior_pose);
+        const double stability = stabilityWeight(s, options);
+        const double r = covariance.variance(*match, local, prior_pose);
+        const double precision = stability/r;
         if (!(precision > 0.) || !std::isfinite(precision)) continue;
         model.indices.push_back(i);
-        factors->push_back({local, s.mean, s.normal, precision, i, match->key});
+        factors->push_back({local, s.mean, s.normal, precision, std::sqrt(r), stability, i, match->key});
     }
     const double penalty = (scan.size()-factors->size()) * missing_cost;
     model.evaluate = [factors, loss, huber_delta, penalty](const Pose& pose) {
@@ -647,6 +722,9 @@ IteratedModel PointToPlaneMeasurement::makeIteratedModel(
             h.noalias() += weight * jacobian * jacobian.transpose();
             b += weight * residual * jacobian;
             result.cost += f.precision*loss(residual);
+            result.residual_abs_sum += std::abs(residual);
+            result.variance_std_sum += f.standard_deviation;
+            result.stability_sum += f.stability;
         }
         result.information.topLeftCorner<6,6>() = h;
         result.gradient.head<6>() = b;

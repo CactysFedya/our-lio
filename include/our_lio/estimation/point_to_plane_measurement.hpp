@@ -27,6 +27,9 @@ struct PointToPlaneMeasurementOptions {
 
     // Независимая экспериментальная поправка дисперсии от ошибки нормали.
     bool use_soft_plane_geometry = false;
+    bool gate_tangent_support = false;
+    bool rank_normalized_innovation = false;
+    bool reject_ambiguous_planes = false;
 
     bool use_polar_noise = false;
     bool use_plane_center_covariance = false;
@@ -146,7 +149,8 @@ public:
     // Фиксированные пары и дисперсии в рамках одного локального решения MAP.
     [[nodiscard]] static IteratedModel makeIteratedModel(
         const PointCloud& scan, const VoxelMap& map, const Pose& match_pose,
-        const Pose& prior_pose, const PointToPlaneMeasurementOptions& options);
+        const Pose& prior_pose, const PointToPlaneMeasurementOptions& options,
+        const Mat6* prior_pose_covariance = nullptr);
 
     /*
      * Collect post-fit evidence only.

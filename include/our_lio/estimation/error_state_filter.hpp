@@ -60,6 +60,9 @@ struct IteratedSystem {
     Mat15 information = Mat15::Zero();
     Vec15 gradient = Vec15::Zero();
     double cost = 0.0;
+    double residual_abs_sum = 0.;
+    double variance_std_sum = 0.;
+    double stability_sum = 0.;
 };
 
 struct IteratedModel {

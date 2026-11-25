@@ -927,6 +927,23 @@ void VoxelMap::rebuildSurfel(Accumulator& voxel) const {
         surfel;
 }
 
+SurfelCandidates VoxelMap::surfelCandidates(const Vec3& point_world) const {
+    SurfelCandidates result;
+    const auto center = keyFromPoint(point_world);
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                const VoxelKey key{center.x + dx, center.y + dy, center.z + dz};
+                const auto found = voxels_.find(key);
+                if (found != voxels_.end() && found->second.surfel.valid) {
+                    result.entries[result.size++] = {key, &found->second.surfel};
+                }
+            }
+        }
+    }
+    return result;
+}
+
 std::optional<SurfelMatch>
 VoxelMap::findBestSurfelMatch(
     const Vec3& point_world,

@@ -7,6 +7,9 @@
 
 #include <Eigen/Eigenvalues>
 
+#include <array>
+#include <utility>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -71,6 +74,12 @@ struct Surfel {
     double map_persistence_trust = 1.0;
 
     std::size_t map_persistence_updates = 0;
+};
+
+// Ссылки действительны до следующего изменения карты.
+struct SurfelCandidates {
+    std::array<std::pair<VoxelKey, const Surfel*>, 27> entries{};
+    std::size_t size = 0;
 };
 
 struct SurfelMatch {
@@ -412,6 +421,8 @@ public:
         double max_plane_distance,
         const SurfelAssociationOptions& association = {}
     ) const;
+
+    [[nodiscard]] SurfelCandidates surfelCandidates(const Vec3& point_world) const;
 
     /*
      * Read one exact map element by identity.

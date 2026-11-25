@@ -213,10 +213,11 @@ TightlyCoupledLioOdometry::process(
             result.correction_status = CorrectionStatus::invalid_measurement;
         } else {
             const Pose prior = filter.state().pose;
+            const Mat6 p = filter.covariance().topLeftCorner<6,6>();
             result.correction_status = filter.correctIterated([&](const Pose& pose) {
                 ScanTimer registration(ScanPhase::registration);
                 return PointToPlaneMeasurement::makeIteratedModel(
-                    result.deskew.cloud, map_, pose, prior, options_.lidar_measurement);
+                    result.deskew.cloud, map_, pose, prior, options_.lidar_measurement, &p);
             }, options_.iterated, options_.min_correspondences, result.iteration_report);
         }
         if (result.correction_status != CorrectionStatus::accepted) {
@@ -228,6 +229,25 @@ TightlyCoupledLioOdometry::process(
         linearization.gradient = result.iteration_report.final_system.gradient;
         linearization.pose_information = linearization.normal_matrix.topLeftCorner<6,6>();
         linearization.correspondences = result.iteration_report.correspondences;
+        const auto& system = result.iteration_report.final_system;
+        if (linearization.correspondences != 0) {
+            const double count = static_cast<double>(linearization.correspondences);
+            linearization.mean_absolute_residual = system.residual_abs_sum / count;
+            linearization.mean_effective_std = system.variance_std_sum / count;
+            linearization.mean_stability_weight = system.stability_sum / count;
+        }
+        const Eigen::SelfAdjointEigenSolver<Mat6> eigen(linearization.pose_information,
+                                                      Eigen::EigenvaluesOnly);
+        if (eigen.info() == Eigen::Success) {
+            linearization.pose_information_eigenvalues = eigen.eigenvalues();
+            const double max = eigen.eigenvalues().maxCoeff();
+            if (max > 0.) {
+                const double threshold = options_.lidar_measurement.degeneracy_relative_threshold * max;
+                linearization.observable_directions = (eigen.eigenvalues().array() > threshold).count();
+                linearization.degenerate = linearization.observable_directions < 6;
+                linearization.information_condition_ratio = std::max(0., eigen.eigenvalues()[0]) / max;
+            }
+        }
     } else {
         ScanTimer registration_timer(ScanPhase::registration);
         const Mat6 p = filter.covariance().topLeftCorner<6,6>();

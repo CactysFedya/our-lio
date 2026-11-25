@@ -784,3 +784,7 @@ add_test(NAME correlated_measurement_test COMMAND correlated_measurement_test)
 add_executable(scaled_observability_test tests/scaled_observability_test.cpp)
 target_link_libraries(scaled_observability_test PRIVATE our_lio_core)
 add_test(NAME scaled_observability_test COMMAND scaled_observability_test)
+
+add_executable(association_geometry_test tests/association_geometry_test.cpp)
+target_link_libraries(association_geometry_test PRIVATE our_lio_core)
+add_test(NAME association_geometry_test COMMAND association_geometry_test)
