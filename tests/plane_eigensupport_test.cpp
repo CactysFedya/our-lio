@@ -1,3 +1,4 @@
+#include "our_lio/estimation/point_to_plane_measurement.hpp"
 #include "our_lio/map/voxel_map.hpp"
 
 #include <algorithm>
@@ -101,6 +102,56 @@ int main() try {
   }
   require(rejected && legacy.voxelCount() == 0,
           "checkpoint criterion mismatch");
+  for (const auto mode : {FinalizeMode::full, FinalizeMode::dirty}) {
+    VoxelMap exact(1., mode, PlaneValidity::rank);
+    auto tilted = line;
+    for (auto &p : tilted)
+      p.position = rotation * (p.position - Vec3(.3, .25, .25)) + center;
+    exact.insert(tilted);
+    exact.finalize();
+    require(exact.surfelSnapshot().empty(),
+            "rotated and translated rank-one line");
+
+    exact.clear();
+    exact.insert(patch(.009));
+    exact.finalize();
+    require(exact.surfelSnapshot().size() == 1, "rank keeps narrow plane");
+
+    exact.clear();
+    exact.insert(plane);
+    exact.finalize();
+    our_lio::PointToPlaneMeasurementOptions options;
+    const PointCloud query{{Vec3(.66, .68, .51), 0}};
+    const auto base =
+        our_lio::PointToPlaneMeasurement::linearize(query, exact, {}, options);
+    options.use_soft_plane_geometry = true;
+    const auto soft =
+        our_lio::PointToPlaneMeasurement::linearize(query, exact, {}, options);
+    require(base.correspondences == 1 && soft.correspondences == 1,
+            "soft keeps supported plane");
+    const auto pca = exact.surfelSnapshot().front();
+    const auto eigen =
+        Eigen::SelfAdjointEigenSolver<our_lio::Mat3>(pca.covariance)
+            .eigenvalues()
+            .eval();
+    const double gap = eigen[1] - eigen[0];
+    const double sigma2 = options.measurement_std * options.measurement_std;
+    const Vec3 d = query.front().position - pca.mean;
+    const double tangent2 = (d - pca.normal.dot(d) * pca.normal).squaredNorm();
+    const double variance =
+        sigma2 + tangent2 * sigma2 * eigen[2] / (49 * gap * gap);
+    require(std::abs(soft.normal_matrix(5, 5) * variance - 1.) < 1e-10,
+            "soft analytical variance");
+    require(soft.normal_matrix.trace() < base.normal_matrix.trace(),
+            "soft lowers information");
+
+    std::stringstream snapshot;
+    exact.saveCheckpoint(snapshot);
+    VoxelMap rank_restored(1., FinalizeMode::dirty, PlaneValidity::rank);
+    rank_restored.loadCheckpoint(snapshot);
+    require(rank_restored.surfelSnapshot().front().normal == pca.normal,
+            "rank checkpoint");
+  }
   std::cout
       << "PASS eigensupport fixtures, normal, full/dirty and checkpoint\n";
   return 0;
