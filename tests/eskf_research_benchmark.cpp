@@ -4,6 +4,8 @@
 
 #include <Eigen/Cholesky>
 #include <sstream>
+#include <random>
+#include "our_lio/common/scan_profile.hpp"
 #include <stdexcept>
 #include <string_view>
 
@@ -21,6 +23,7 @@ const char* label(bool b1,bool b2,bool dirty) {
 }
 struct Aggregate {
     double t2=0,r2=0,dt2=0,dr2=0,nees=0;
+    double imu_ms=0,core_ms=0;
     std::size_t good=0;
 };
 void sameState(const TightlyCoupledLioOdometry& a,const TightlyCoupledLioOdometry& b) {
@@ -85,14 +88,50 @@ int main(int argc,char** argv) try {
         std::cout<<"PASS state continuation, frozen map and truncated snapshot\n";
         return 0;
     }
-    std::cout<<"profile,successful,translation_ate_m,angle_rmse_deg,rpe_translation_m,rpe_angle_deg,mean_pose_nees\n";
-    for(int mode=0;mode<5;++mode) {
+    if(argc==2 && std::string_view(argv[1])=="--nis-test") {
+        std::mt19937_64 rng(5105);
+        std::normal_distribution<double> gaussian;
+        constexpr double P=2, R=0.25;
+        constexpr int samples=6000;
+        double nis=0,nees=0;
+        const Mat15 prior=Mat15::Identity()*P;
+        Mat15 information=Mat15::Zero();
+        information(3,3)=1/R;
+        for(int i=0;i<samples;++i) {
+            const double truth=std::sqrt(P)*gaussian(rng);
+            const double measure=truth+std::sqrt(R)*gaussian(rng);
+            Vec15 gradient=Vec15::Zero();
+            gradient(3)=-measure/R;
+            ErrorStateFilter filter({},prior);
+            if(filter.correctChecked(information,gradient)!=CorrectionStatus::accepted)
+                throw std::runtime_error("Checked solver rejected Gaussian fixture");
+            const double estimate=filter.state().pose.translation.x();
+            if(std::abs(estimate-P/(P+R)*measure)>1e-13)
+                throw std::runtime_error("Repeated prior or incorrect weighting");
+            nis+=measure*measure/(P+R);
+            nees+=(truth-estimate)*(truth-estimate)/filter.covariance()(3,3);
+        }
+        nis/=samples;nees/=samples;
+        if(std::abs(nis-1)>.06 || std::abs(nees-1)>.06)
+            throw std::runtime_error("Scalar NIS/NEES coverage differs");
+        std::cout<<"PASS independent Gaussian NIS="<<nis<<" NEES="<<nees<<" n="<<samples<<'\n';
+        return 0;
+    }
+    std::cout<<"profile,successful,translation_ate_m,angle_rmse_deg,rpe_translation_m,rpe_angle_deg,"
+               "mean_pose_nees,imu_ms_per_scan,core_ms_per_scan,ceiling_surfels,ceiling_z_rmse_m\n";
+    for(int mode=0;mode<9;++mode) {
         auto opts=stabilityOptions();
         const bool dirty=mode!=0;
-        const bool b1=mode==2 || mode==4;
-        const bool b2=mode==3 || mode==4;
+        const bool b1=mode==2 || mode>=4;
+        const bool b2=mode==3 || mode>=4;
         opts.finalize_mode=dirty?FinalizeMode::dirty:FinalizeMode::full;
         opts.checked_correction=b1;opts.reset_covariance=b2;
+        opts.imu_model.midpoint=mode==5 || mode>=7;
+        opts.imu_model.discretization=(mode==6 || mode==7)?ImuDiscretization::simpson:
+            mode==8?ImuDiscretization::van_loan:ImuDiscretization::legacy;
+        const char* name=mode==5?"B1+B2+midpoint":mode==6?"B1+B2+simpson":
+            mode==7?"B1+B2+midpoint+simpson":mode==8?"B1+B2+midpoint+van_loan":
+            label(b1,b2,dirty);
         TightlyCoupledLioOdometry odometry(opts);
         odometry.initialize(reference,seed);
         Aggregate m;
@@ -100,7 +139,13 @@ int main(int argc,char** argv) try {
         for(int k=0;k<kWarmupScans+kDynamicScans;++k) {
             const auto begin=static_cast<std::uint64_t>(k)*kScanDurationNs;
             const auto end=begin+kScanDurationNs;
-            const auto result=odometry.process(makeRawScan(environment,begin,end),makeImu(begin,end),end);
+            const auto scan=makeRawScan(environment,begin,end);
+            const auto imu=makeImu(begin,end);
+            ScanProfile profile;
+            const auto started=std::chrono::steady_clock::now();
+            const auto result=[&]{ScanProfileScope scope(&profile);return odometry.process(scan,imu,end);}();
+            m.core_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+            m.imu_ms+=profile.milliseconds[static_cast<std::size_t>(ScanPhase::imu)];
             if(!result.success) throw std::runtime_error("Ablation estimator rejected synthetic scan");
             const auto truth=truthPose(end);
             const auto estimate=result.corrected_pose;
@@ -121,9 +166,21 @@ int main(int argc,char** argv) try {
             ++m.good;
             previous_estimate=estimate;previous_truth=truth;
         }
-        std::cout<<label(b1,b2,dirty)<<','<<m.good<<','<<std::sqrt(m.t2/m.good)<<','
+        std::size_t planes=0;
+        double z2=0;
+        for(const auto& surfel:odometry.map().surfelSnapshot()) {
+            const auto& center=surfel.mean;
+            if (std::abs(center.x())<3.7 && std::abs(center.y())<3.7 &&
+                std::abs(center.z()-3.)<.35 && std::abs(surfel.normal.z())>.85) {
+                ++planes;
+                z2+=(center.z()-3.)*(center.z()-3.);
+            }
+        }
+        if (!planes) throw std::runtime_error("Synthetic ceiling has no valid samples");
+        std::cout<<name<<','<<m.good<<','<<std::sqrt(m.t2/m.good)<<','
                  <<std::sqrt(m.r2/m.good)<<','<<std::sqrt(m.dt2/m.good)<<','
-                 <<std::sqrt(m.dr2/m.good)<<','<<m.nees/m.good<<'\n';
+                 <<std::sqrt(m.dr2/m.good)<<','<<m.nees/m.good<<','<<m.imu_ms/m.good<<','
+                 <<m.core_ms/m.good<<','<<planes<<','<<std::sqrt(z2/planes)<<'\n';
     }
     return 0;
 } catch(const std::exception& error) {
