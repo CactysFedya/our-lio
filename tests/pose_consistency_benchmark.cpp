@@ -431,15 +431,12 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
     opts.lidar_measurement.rank_normalized_innovation =
         variant.find("innovation") != std::string_view::npos ||
         variant.ends_with("-all");
-    if (variant.starts_with("recheck-geom")) {
-      opts.lidar_measurement.use_plane_center_covariance = true;
-      opts.lidar_measurement.use_plane_normal_covariance = true;
-    }
     if (variant.starts_with("recheck-it3")) {
       opts.iterated = {3, true};
     } else {
       opts.lidar_measurement.observability =
-          our_lio::ObservabilityMode::scaled_report;
+          variant.starts_with("recheck-projected") ? our_lio::ObservabilityMode::scaled_project
+                                                   : our_lio::ObservabilityMode::scaled_report;
     }
   }
   if (c6)
@@ -448,7 +445,7 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
                                  : our_lio::ObservabilityMode::scaled_report;
   if (variant == "group-block")
     opts.lidar_measurement.correlation = our_lio::CorrelationMode::block;
-  if (variant == "group-effective")
+  if (variant == "group-effective" || variant.starts_with("recheck-group"))
     opts.lidar_measurement.correlation =
         our_lio::CorrelationMode::effective_count;
   if (variant == "group-mean")
@@ -456,9 +453,11 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
   opts.lidar_measurement.use_polar_noise =
       variant == "geo-polar" || variant == "geo-all" || variant == "geo-it3";
   opts.lidar_measurement.use_plane_center_covariance =
-      variant == "geo-center" || variant == "geo-all" || variant == "geo-it3";
+      variant == "geo-center" || variant == "geo-all" || variant == "geo-it3" ||
+      variant.starts_with("recheck-geom");
   opts.lidar_measurement.use_plane_normal_covariance =
-      variant == "geo-normal" || variant == "geo-all" || variant == "geo-it3";
+      variant == "geo-normal" || variant == "geo-all" || variant == "geo-it3" ||
+      variant.starts_with("recheck-geom");
   if (variant == "geo-it3")
     opts.iterated.max_iterations = 3;
   if (c3) {
