@@ -1,7 +1,9 @@
 #include "our_lio/common/checkpoint_io.hpp"
 #include "our_lio/map/voxel_map.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <tuple>
 #include <utility>
 
 namespace our_lio {
@@ -31,6 +33,16 @@ Surfel surfel(std::istream& i) {
     s.map_persistence_updates=get<std::size_t>(i);
     return s;
 }
+template<class Map>
+std::vector<VoxelKey> sortedKeys(const Map& map) {
+    std::vector<VoxelKey> keys;
+    keys.reserve(map.size());
+    for (const auto& entry:map) keys.push_back(entry.first);
+    std::sort(keys.begin(),keys.end(),[](const VoxelKey& a,const VoxelKey& b){
+        return std::tie(a.x,a.y,a.z)<std::tie(b.x,b.y,b.z);
+    });
+    return keys;
+}
 std::size_t count(std::istream& i) {
     auto n=get<std::size_t>(i);
     if (n>5000000) throw std::runtime_error("Checkpoint map record limit exceeded");
@@ -40,7 +52,8 @@ std::size_t count(std::istream& i) {
 
 void VoxelMap::saveCheckpoint(std::ostream& o) const {
     put(o,format);put(o,voxel_size_);put(o,observation_scan_);put(o,voxels_.size());
-    for (const auto& [key,v]:voxels_) {
+    for (const auto& key:sortedKeys(voxels_)) {
+        const auto& v=voxels_.at(key);
         keyOut(o,key);matrix(o,v.sum);matrix(o,v.sum_outer);put(o,v.count);put(o,v.weight_sum);
         surfel(o,v.surfel);probabilities(o,v.stability);put(o,v.stability_updates);
         put(o,v.map_persistence_trust);put(o,v.map_persistence_updates);
@@ -50,7 +63,8 @@ void VoxelMap::saveCheckpoint(std::ostream& o) const {
     put(o,dirty_keys_.size());
     for(const auto& key:dirty_keys_) keyOut(o,key);
     put(o,candidates_.size());
-    for(const auto& [key,c]:candidates_) {
+    for(const auto& key:sortedKeys(candidates_)) {
+        const auto& c=candidates_.at(key);
         keyOut(o,key);
         put(o,c.options_.required_observation_scans);put(o,c.options_.max_missed_scans);
         put(o,c.state_.options_.required_observation_scans);put(o,c.state_.options_.max_missed_scans);
