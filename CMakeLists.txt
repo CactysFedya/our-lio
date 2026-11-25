@@ -776,3 +776,7 @@ add_test(NAME iterated_map_test COMMAND iterated_map_test)
 add_executable(geometry_covariance_test tests/geometry_covariance_test.cpp)
 target_link_libraries(geometry_covariance_test PRIVATE our_lio_core)
 add_test(NAME geometry_covariance_test COMMAND geometry_covariance_test)
+
+add_executable(correlated_measurement_test tests/correlated_measurement_test.cpp)
+target_link_libraries(correlated_measurement_test PRIVATE our_lio_core)
+add_test(NAME correlated_measurement_test COMMAND correlated_measurement_test)

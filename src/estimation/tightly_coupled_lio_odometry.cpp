@@ -207,7 +207,8 @@ TightlyCoupledLioOdometry::process(
 
     if (iterated) {
         ScanTimer timer(ScanPhase::eskf);
-        if (options_.lidar_measurement.project_degenerate_directions) {
+        if (options_.lidar_measurement.project_degenerate_directions ||
+            options_.lidar_measurement.correlation != CorrelationMode::iid) {
             result.correction_status = CorrectionStatus::invalid_measurement;
         } else {
             const Pose prior = filter.state().pose;

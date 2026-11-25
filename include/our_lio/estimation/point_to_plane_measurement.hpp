@@ -10,7 +10,10 @@
 
 namespace our_lio {
 
+enum class CorrelationMode { iid, block, effective_count, group_mean };
+
 struct PointToPlaneMeasurementOptions {
+    CorrelationMode correlation = CorrelationMode::iid;
     double max_plane_distance = 0.50;
 
     double huber_delta = 0.10;

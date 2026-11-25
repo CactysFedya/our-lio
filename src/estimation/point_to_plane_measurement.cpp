@@ -139,7 +139,8 @@ public:
             if (inserted) entry->second = fitCovariance(surfel);
             const auto& p = entry->second;
             if (!p.valid) return std::numeric_limits<double>::infinity();
-            r += p.center_normal + displacement.dot(p.direction * displacement);
+            r += displacement.dot(p.direction * displacement);
+            if (options_.correlation == CorrelationMode::iid) r += p.center_normal;
         }
         if (options_.use_soft_plane_geometry)
             r += geometryVariance(surfel, displacement, sensor_);
@@ -182,6 +183,15 @@ private:
     const PointToPlaneMeasurementOptions& options_;
     double sensor_;
     std::unordered_map<VoxelKey, PlaneParameterCovariance, VoxelKeyHash> planes_;
+};
+
+struct SurfaceBlock {
+    Vec6 weighted_jacobian = Vec6::Zero();
+    double weighted_residual = 0.;
+    double weight = 0.;
+    double common_variance = 0.;
+    Mat6 iid_information = Mat6::Zero();
+    Vec6 iid_gradient = Vec6::Zero();
 };
 
 double stabilityWeight(
@@ -256,6 +266,8 @@ PointToPlaneMeasurement::linearize(
 
     double stability_weight_sum = 0.0;
     MeasurementCovariance covariance(options);
+    std::unordered_map<VoxelKey, SurfaceBlock, VoxelKeyHash> blocks;
+    const bool grouped = options.correlation != CorrelationMode::iid;
     const bool geometry = options.use_polar_noise || options.use_plane_center_covariance ||
                           options.use_plane_normal_covariance || options.use_soft_plane_geometry;
 
@@ -351,6 +363,20 @@ PointToPlaneMeasurement::linearize(
             jacobian.transpose() *
             residual;
 
+        if (grouped) {
+            auto& block = blocks[match->key];
+            const Vec6 j = jacobian.head<6>().transpose();
+            block.weight += information_weight;
+            block.weighted_jacobian += information_weight*j;
+            block.weighted_residual += information_weight*residual;
+            const double n = std::min(double(surfel.observations), surfel.effective_observations);
+            block.common_variance = options.map_point_std_m*options.map_point_std_m / std::max(n,1.);
+            if (options.correlation != CorrelationMode::block) {
+                block.iid_information.noalias() += information_weight*j*j.transpose();
+                block.iid_gradient += information_weight*residual*j;
+            }
+        }
+
         if (active_scan_profile) {
             active_scan_profile->prefit_signed_sum_m += residual;
             if (active_scan_profile->paired_diagnostics) {
@@ -373,6 +399,32 @@ PointToPlaneMeasurement::linearize(
             stability_weight;
 
         ++result.correspondences;
+    }
+
+    if (grouped) {
+        auto a = result.normal_matrix.topLeftCorner<6,6>();
+        auto b = result.gradient.head<6>();
+        for (const auto& [key, group] : blocks) {
+            (void)key;
+            const double factor = 1. / (1. + group.common_variance*group.weight);
+            if (options.correlation == CorrelationMode::block) {
+                const double common_precision = factor*group.common_variance;
+                a.noalias() -= common_precision*group.weighted_jacobian*group.weighted_jacobian.transpose();
+                b -= common_precision*group.weighted_residual*group.weighted_jacobian;
+            } else {
+                a -= group.iid_information;
+                b -= group.iid_gradient;
+                if (options.correlation == CorrelationMode::effective_count) {
+                    a += factor*group.iid_information;
+                    b += factor*group.iid_gradient;
+                } else if (group.weight > 0.) {
+                    a.noalias() += (factor/group.weight)*group.weighted_jacobian*
+                        group.weighted_jacobian.transpose();
+                    b += (factor/group.weight)*group.weighted_residual*group.weighted_jacobian;
+                }
+            }
+        }
+        a = (.5*(a+a.transpose())).eval();
     }
 
     if (result.correspondences == 0) {

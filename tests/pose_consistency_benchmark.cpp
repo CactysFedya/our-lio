@@ -403,7 +403,15 @@ TightlyCoupledLioOptions makeOptions(std::string_view scenario,
     opts.plane_validity = our_lio::PlaneValidity::eigensupport;
   const bool c3 = variant.starts_with("it");
   const bool c4 = variant.starts_with("geo");
-  const bool rank = variant.starts_with("rank") || c3 || c4;
+  const bool grouped = variant.starts_with("group");
+  const bool rank = variant.starts_with("rank") || c3 || c4 || grouped;
+  if (variant == "group-block")
+    opts.lidar_measurement.correlation = our_lio::CorrelationMode::block;
+  if (variant == "group-effective")
+    opts.lidar_measurement.correlation =
+        our_lio::CorrelationMode::effective_count;
+  if (variant == "group-mean")
+    opts.lidar_measurement.correlation = our_lio::CorrelationMode::group_mean;
   opts.lidar_measurement.use_polar_noise =
       variant == "geo-polar" || variant == "geo-all" || variant == "geo-it3";
   opts.lidar_measurement.use_plane_center_covariance =
@@ -499,10 +507,12 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
               << ',' << odometry.map().voxelCount() << ',' << geometry.surfels
               << ',' << geometry.correctPairs << ',' << geometry.floorSurfels
               << ',' << geometry.rmse << ',' << geometry.thickness << ','
-              << geometry.falseFloorLayerSurfels
-              << ',' << result.iteration_report.steps << ',' << result.iteration_report.rematches
-              << ',' << result.iteration_report.rejected_rematches
-              << ',' << result.iteration_report.cost_initial << ',' << result.iteration_report.cost_final;
+              << geometry.falseFloorLayerSurfels << ','
+              << result.iteration_report.steps << ','
+              << result.iteration_report.rematches << ','
+              << result.iteration_report.rejected_rematches << ','
+              << result.iteration_report.cost_initial << ','
+              << result.iteration_report.cost_final;
     if (!aligned) {
       previous = state;
       std::cout << ",,,,,,,,,,,,,,\n";
@@ -804,9 +814,8 @@ int main(int argc, char **argv) try {
       const auto inputs =
           generate(scenario, static_cast<std::uint64_t>(seed), scans);
       for (const auto map : {"oracle", "surveyed", "self-frozen", "live"}) {
-        for (const auto variant :
-             {"b", "rank", "it3", "geo-polar", "geo-center", "geo-normal",
-              "geo-all", "geo-it3"})
+        for (const auto variant : {"b", "rank", "geo-center", "group-block",
+                                   "group-effective", "group-mean"})
           run(inputs, scenario, seed, map, variant);
       }
     }
