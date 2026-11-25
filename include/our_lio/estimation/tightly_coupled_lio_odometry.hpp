@@ -20,6 +20,7 @@ struct TightlyCoupledLioOptions {
     EskfNoise eskf_noise;
     bool checked_correction = false;
     bool reset_covariance = false;
+    bool frozen_map = false;
 
     Mat15 initial_covariance =
         Mat15::Identity() * 1e-3;
@@ -140,6 +141,9 @@ public:
 
     [[nodiscard]]
     const VoxelMap& map() const noexcept;
+
+    void saveCheckpoint(std::ostream& out) const;
+    void loadCheckpoint(std::istream& in);
 
     [[nodiscard]]
     bool initialized() const noexcept;

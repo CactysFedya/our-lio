@@ -110,7 +110,10 @@ VoxelMap::VoxelMap(
     : voxel_size_(voxel_size), finalize_mode_(finalize_mode) {}
 
 VoxelMap::Accumulator& VoxelMap::geometryVoxel(const VoxelKey& key) {
-    auto& voxel = voxels_[key];
+    auto [entry, created] = voxels_.try_emplace(key);
+    auto& voxel=entry->second;
+    if (created) voxel.birth_scan=observation_scan_;
+    voxel.last_geometry_scan=observation_scan_;
     if (finalize_mode_ == FinalizeMode::dirty && !voxel.geometry_dirty) {
         dirty_keys_.push_back(key);
         voxel.geometry_dirty = true;
@@ -121,6 +124,7 @@ VoxelMap::Accumulator& VoxelMap::geometryVoxel(const VoxelKey& key) {
 void VoxelMap::clear() {
     voxels_.clear();
     dirty_keys_.clear();
+    observation_scan_=0;
 
     candidates_.clear();
 }
@@ -1215,6 +1219,7 @@ void VoxelMap::applyStabilityEvidence(
          * calculated above. Update long-term map trust
          * exactly once for the same physical scan.
          */
+        const auto prior_trust=voxel.map_persistence_trust;
         ScanTimer persistence_timer(ScanPhase::persistence);
         MapPersistenceState persistence(
             persistence_options
@@ -1231,6 +1236,13 @@ void VoxelMap::applyStabilityEvidence(
 
         ++voxel.map_persistence_updates;
         persistence_timer.stop();
+        if (active_scan_profile && active_scan_profile->surfel_history) {
+            active_scan_profile->history.push_back({key.x,key.y,key.z,scan_id,
+                voxel.birth_scan,voxel.last_geometry_scan,observation.correspondences,
+                voxel.stability_updates,observation.meanNormalizedResidual(),
+                voxel.stability.persistent,voxel.stability.transient,voxel.stability.dynamic,
+                prior_trust,voxel.map_persistence_trust});
+        }
 
         voxel.has_stability_scan =
             true;

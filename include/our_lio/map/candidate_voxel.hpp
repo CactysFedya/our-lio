@@ -62,6 +62,7 @@ public:
     Mat3 covariance() const;
 
 private:
+    friend class VoxelMap;
     void resetGeometry();
 
     GeometryCandidateOptions options_;

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <iosfwd>
 #include <vector>
 
 namespace our_lio {
@@ -383,6 +384,9 @@ public:
     );
 
     void finalize();
+    void saveCheckpoint(std::ostream& out) const;
+    void loadCheckpoint(std::istream& in);
+    void setObservationScan(std::uint64_t scan) noexcept { observation_scan_=scan; }
 
     /*
      * Compatibility API used by existing
@@ -500,6 +504,8 @@ private:
         std::size_t map_persistence_updates = 0;
 
         bool geometry_dirty = false;
+        std::uint64_t birth_scan = 0;
+        std::uint64_t last_geometry_scan = 0;
 
         bool has_stability_scan = false;
 
@@ -515,6 +521,7 @@ private:
     Accumulator& geometryVoxel(const VoxelKey& key);
     static void rebuildSurfel(Accumulator& voxel);
 
+    std::uint64_t observation_scan_ = 0;
     double voxel_size_;
     FinalizeMode finalize_mode_;
     std::vector<VoxelKey> dirty_keys_;

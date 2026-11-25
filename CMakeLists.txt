@@ -743,3 +743,5 @@ add_test(NAME eskf_checked_test COMMAND eskf_checked_test)
 add_executable(eskf_reset_test tests/eskf_reset_test.cpp)
 target_link_libraries(eskf_reset_test PRIVATE our_lio_core)
 add_test(NAME eskf_reset_test COMMAND eskf_reset_test)
+
+target_sources(our_lio_core PRIVATE src/map/voxel_checkpoint.cpp src/estimation/lio_checkpoint.cpp)

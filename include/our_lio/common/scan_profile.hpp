@@ -1,6 +1,9 @@
 #pragma once
 
+#include "our_lio/common/types.hpp"
+
 #include <array>
+#include <vector>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +16,24 @@ enum class ScanPhase {
     transform, fusion, finalize, registration_lookup, evidence_lookup, fusion_lookup, count
 };
 
+struct FixedPlanePair {
+    Vec3 local, center, normal;
+    double prefit;
+};
+struct SurfelObservation {
+    int x,y,z;
+    std::uint64_t scan,birth,last_geometry;
+    std::size_t points,updates;
+    double normalized_residual,persistent,transient,dynamic,trust_before,trust_after;
+};
+
 struct ScanProfile {
+    bool paired_diagnostics = false;
+    bool surfel_history = false;
+    std::vector<FixedPlanePair> fixed_pairs;
+    std::vector<SurfelObservation> history;
+    double fixed_postfit_abs_sum_m = 0;
+    double fixed_prefit_abs_sum_m = 0;
     static constexpr std::array<std::string_view, static_cast<std::size_t>(ScanPhase::count)> names{
         "imu", "deskew", "registration", "eskf", "evidence", "hmm", "persistence",
         "transform", "fusion", "finalize", "registration_lookup", "evidence_lookup", "fusion_lookup"

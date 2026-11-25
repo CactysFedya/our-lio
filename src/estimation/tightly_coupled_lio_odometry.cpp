@@ -259,6 +259,12 @@ TightlyCoupledLioOdometry::process(
     covariance_ =
         filter.covariance();
 
+    if (active_scan_profile && active_scan_profile->paired_diagnostics) {
+        for (const auto& pair:active_scan_profile->fixed_pairs) {
+            active_scan_profile->fixed_postfit_abs_sum_m+=
+                std::abs(pair.normal.dot(state_.pose.transform(pair.local)-pair.center));
+        }
+    }
     result.corrected_pose =
         state_.pose;
 
@@ -293,8 +299,17 @@ TightlyCoupledLioOdometry::process(
      * scan. HMM, persistence and candidate probation
      * must share this exact time index.
      */
+    if (options_.frozen_map) {
+        ++next_stability_scan_id_;
+        result.map_voxels=map_.voxelCount();
+        result.map_candidate_voxels=map_.candidateCount();
+        result.success=true;
+        return result;
+    }
+
     const std::uint64_t current_scan_id =
         next_stability_scan_id_;
+    map_.setObservationScan(current_scan_id);
 
     if (
         options_.update_temporal_stability

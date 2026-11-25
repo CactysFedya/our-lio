@@ -262,7 +262,14 @@ PointToPlaneMeasurement::linearize(
             jacobian.transpose() *
             residual;
 
-        if (active_scan_profile) active_scan_profile->prefit_signed_sum_m += residual;
+        if (active_scan_profile) {
+            active_scan_profile->prefit_signed_sum_m += residual;
+            if (active_scan_profile->paired_diagnostics) {
+                active_scan_profile->fixed_pairs.push_back(
+                    {point.position,surfel.mean,normal,residual});
+                active_scan_profile->fixed_prefit_abs_sum_m+=std::abs(residual);
+            }
+        }
         residual_sum +=
             std::abs(
                 residual
