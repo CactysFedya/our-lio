@@ -66,6 +66,7 @@ void mutationPaths() {
 
     StabilityMapFusionOptions zero;
     zero.unmatched_geometry_weight=0;
+    zero.minimum_geometry_weight=0;
     full.insertStabilityAware(plane(16),zero);
     dirty.insertStabilityAware(plane(16),zero);
     full.finalize(); dirty.finalize();

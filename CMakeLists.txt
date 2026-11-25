@@ -730,3 +730,8 @@ endif()
 add_executable(dirty_voxels_test tests/dirty_voxels_test.cpp)
 target_link_libraries(dirty_voxels_test PRIVATE our_lio_core)
 add_test(NAME dirty_voxels_test COMMAND dirty_voxels_test)
+
+if(UNIX)
+    add_executable(dirty_voxels_benchmark tests/dirty_voxels_benchmark.cpp)
+    target_link_libraries(dirty_voxels_benchmark PRIVATE our_lio_core)
+endif()
