@@ -145,6 +145,30 @@ ImuState injected(const ImuState& state, const Vec15& delta) {
 
 }  // namespace
 
+Mat3 rightErrorResetJacobian(const Vec3& delta) {
+    const double squared=delta.squaredNorm();
+    const auto cross=skew(delta);
+    double a,b;
+    if (squared<1e-6) {
+        a=0.5-squared/24+squared*squared/720;
+        b=1.0/6-squared/120+squared*squared/5040;
+    } else {
+        const double angle=std::sqrt(squared);
+        a=(1-std::cos(angle))/squared;
+        b=(angle-std::sin(angle))/(squared*angle);
+    }
+    return Mat3::Identity()-a*cross+b*cross*cross;
+}
+
+namespace {
+Mat15 resetCovariance(const Mat15& p,const Vec3& delta) {
+    Mat15 G=Mat15::Identity();
+    G.block<3,3>(0,0)=rightErrorResetJacobian(delta);
+    const Mat15 updated=G*p*G.transpose();
+    return 0.5*(updated+updated.transpose());
+}
+}  // namespace
+
 ErrorStateFilter::ErrorStateFilter(
     const ImuState& initial_state,
     const Mat15& initial_covariance,
@@ -486,7 +510,8 @@ bool ErrorStateFilter::validPrediction() const {
            prior.compute(covariance_,CorrectionStatus::invalid_prior)==CorrectionStatus::accepted;
 }
 
-CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, const Vec15& gradient) {
+CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, const Vec15& gradient,
+                                                   bool reset_covariance) {
     if (!validState(state_)) return CorrectionStatus::invalid_prediction;
     if (!gradient.allFinite() || !validNormalMatrix(normal_matrix))
         return CorrectionStatus::invalid_measurement;
@@ -502,6 +527,7 @@ CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, co
     if (status!=CorrectionStatus::accepted) return status;
     if (!factor.step(-gradient,delta) || !factor.inverse(posterior))
         return CorrectionStatus::inaccurate_solve;
+    if (reset_covariance) posterior=resetCovariance(posterior,delta.head<3>());
     CheckedFactor posterior_check;
     status=posterior_check.compute(posterior,CorrectionStatus::invalid_posterior);
     if (status!=CorrectionStatus::accepted) return status;
@@ -509,6 +535,27 @@ CorrectionStatus ErrorStateFilter::correctChecked(const Mat15& normal_matrix, co
     if (!validState(candidate)) return CorrectionStatus::invalid_candidate;
     state_=candidate;
     covariance_=posterior;
+    return CorrectionStatus::accepted;
+}
+
+CorrectionStatus ErrorStateFilter::correctResetOnly(const Mat15& normal_matrix,
+                                                     const Vec15& gradient) {
+    // Изолированная абляция B2: тот же MAP solve, что в V1.
+    const Mat15 identity=Mat15::Identity();
+    const Mat15 prior_information=covariance_.ldlt().solve(identity);
+    const Mat15 information=prior_information+normal_matrix;
+    const Mat15 raw=information.ldlt().solve(identity);
+    const Mat15 posterior=0.5*(raw+raw.transpose());
+    const Vec15 delta=-posterior*gradient;
+    if (!delta.allFinite()) return CorrectionStatus::invalid_candidate;
+    const auto candidate=injected(state_,delta);
+    const Mat15 transformed=resetCovariance(posterior,delta.head<3>());
+    if (!validState(candidate)) return CorrectionStatus::invalid_candidate;
+    CheckedFactor check;
+    const auto status=check.compute(transformed,CorrectionStatus::invalid_posterior);
+    if (status!=CorrectionStatus::accepted) return status;
+    state_=candidate;
+    covariance_=transformed;
     return CorrectionStatus::accepted;
 }
 

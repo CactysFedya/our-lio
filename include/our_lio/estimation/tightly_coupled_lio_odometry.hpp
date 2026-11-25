@@ -19,6 +19,7 @@ struct TightlyCoupledLioOptions {
 
     EskfNoise eskf_noise;
     bool checked_correction = false;
+    bool reset_covariance = false;
 
     Mat15 initial_covariance =
         Mat15::Identity() * 1e-3;

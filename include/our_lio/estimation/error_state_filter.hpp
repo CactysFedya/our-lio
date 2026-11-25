@@ -34,6 +34,9 @@ enum class CorrectionStatus {
     invalid_prior, invalid_posterior, ill_conditioned, inaccurate_solve, invalid_candidate
 };
 
+// Якобиан log(Exp(-delta) Exp(delta + epsilon)) по epsilon при epsilon=0.
+[[nodiscard]] Mat3 rightErrorResetJacobian(const Vec3& delta);
+
 class ErrorStateFilter {
 public:
     explicit ErrorStateFilter(
@@ -59,6 +62,8 @@ public:
     );
 
     [[nodiscard]] CorrectionStatus correctChecked(
+        const Mat15& normal_matrix, const Vec15& gradient, bool reset_covariance = false);
+    [[nodiscard]] CorrectionStatus correctResetOnly(
         const Mat15& normal_matrix, const Vec15& gradient);
     [[nodiscard]] bool validPrediction() const;
 

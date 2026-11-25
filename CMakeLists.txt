@@ -739,3 +739,7 @@ endif()
 add_executable(eskf_checked_test tests/eskf_checked_test.cpp)
 target_link_libraries(eskf_checked_test PRIVATE our_lio_core)
 add_test(NAME eskf_checked_test COMMAND eskf_checked_test)
+
+add_executable(eskf_reset_test tests/eskf_reset_test.cpp)
+target_link_libraries(eskf_reset_test PRIVATE our_lio_core)
+add_test(NAME eskf_reset_test COMMAND eskf_reset_test)

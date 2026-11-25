@@ -230,11 +230,16 @@ TightlyCoupledLioOdometry::process(
     ScanTimer eskf_timer(ScanPhase::eskf);
     if (options_.checked_correction) {
         result.correction_status=filter.correctChecked(result.lidar_linearization.normal_matrix,
-                                                       result.lidar_linearization.gradient);
+                                                       result.lidar_linearization.gradient,
+                                                       options_.reset_covariance);
         if (result.correction_status!=CorrectionStatus::accepted) {
             retainPrediction();
             return result;
         }
+    } else if (options_.reset_covariance) {
+        result.correction_status=filter.correctResetOnly(result.lidar_linearization.normal_matrix,
+                                                         result.lidar_linearization.gradient);
+        if (result.correction_status!=CorrectionStatus::accepted) return result;
     } else {
         filter.correctLinearizedLeastSquares(result.lidar_linearization.normal_matrix,
                                              result.lidar_linearization.gradient);
