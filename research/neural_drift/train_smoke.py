@@ -15,7 +15,7 @@ HOLDOUT = {"crease", "slide", "long"}
 TARGETS = ["y_" + p + "_" + a for p in ("rho", "phi") for a in "xyz"]
 
 
-def load(path, window):
+def load(path, window, test_count=1, val_count=1):
     groups = defaultdict(list)
     with path.open() as f:
         reader = csv.DictReader(f)
@@ -35,10 +35,11 @@ def load(path, window):
             groups[r["scenario"], int(r["seed"])].append(
                 (int(r["scan"]), valid, x, y))
     seeds = sorted({k[1] for k in groups})
-    if len(seeds) < 4:
-        raise ValueError("Need at least four independent seeds")
-    train_seeds = set(seeds[:-2])
-    val_seed, test_seed = seeds[-2:]
+    if min(test_count, val_count) < 1 or len(seeds) < test_count + val_count + 2:
+        raise ValueError("Need two training seeds and disjoint validation/test seeds")
+    train_seeds = set(seeds[:-(test_count + val_count)])
+    val_seeds = set(seeds[-(test_count + val_count):-test_count])
+    test_seeds = set(seeds[-test_count:])
     splits = defaultdict(list)
     invalid = 0
     for (scene, seed), rows in sorted(groups.items()):
@@ -59,15 +60,15 @@ def load(path, window):
             key = None
             if seed in train_seeds and scene not in HOLDOUT:
                 key = "train"
-            elif seed == val_seed and scene not in HOLDOUT:
+            elif seed in val_seeds and scene not in HOLDOUT:
                 key = "validation"
-            elif seed == test_seed:
+            elif seed in test_seeds:
                 key = "test_geometry" if scene in HOLDOUT else "test_seed"
             if key:
                 splits[key].append((np.stack(history), y))
     print("groups:", len(groups), "invalid rows:", invalid,
-          "train seeds:", sorted(train_seeds), "validation:", val_seed,
-          "test:", test_seed, "held-out scenes:", sorted(HOLDOUT))
+          "train seeds:", sorted(train_seeds), "validation:", sorted(val_seeds),
+          "test:", sorted(test_seeds), "held-out scenes:", sorted(HOLDOUT))
     arrays = {}
     for key in ("train", "validation", "test_seed", "test_geometry"):
         if not splits[key]:
@@ -136,6 +137,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("csv", type=Path)
     p.add_argument("--window", type=int, default=10)
+    p.add_argument("--test-seeds", type=int, default=1)
+    p.add_argument("--val-seeds", type=int, default=1)
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--output", type=Path, default=Path("screening.json"))
     args = p.parse_args()
@@ -144,7 +147,7 @@ def main():
     torch.manual_seed(42)
     torch.set_num_threads(2)
     rng = np.random.default_rng(42)
-    features, data = load(args.csv, args.window)
+    features, data = load(args.csv, args.window, args.test_seeds, args.val_seeds)
     xt, yt = data["train"]
     xm = xt.mean(axis=(0, 1))
     xs = np.maximum(xt.std(axis=(0, 1)), 1e-12)
@@ -185,7 +188,7 @@ def main():
         raise RuntimeError("Training failed")
     model.load_state_dict(best_state)
     model.eval()
-    report = {"scope": "offline tangent error screening; fixed synthetic motion",
+    report = {"scope": "offline tangent error screening; synthetic input; no closed-loop evaluation",
               "window": args.window, "epochs": args.epochs,
               "features": features, "splits": {}}
     for key, (x, y) in data.items():
