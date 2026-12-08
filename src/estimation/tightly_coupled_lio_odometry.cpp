@@ -1,3 +1,4 @@
+#include "our_lio/common/scan_profile.hpp"
 #include "our_lio/estimation/tightly_coupled_lio_odometry.hpp"
 
 namespace our_lio {
@@ -6,7 +7,7 @@ TightlyCoupledLioOdometry::TightlyCoupledLioOdometry(
     TightlyCoupledLioOptions options
 )
     : options_(options),
-      map_(options.voxel_size),
+      map_(options.voxel_size, options.finalize_mode),
       covariance_(options.initial_covariance) {}
 
 PointCloud
@@ -111,6 +112,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    ScanTimer imu_timer(ScanPhase::imu);
     for (
         std::size_t i = 1;
         i < imu_samples.size();
@@ -127,6 +129,7 @@ TightlyCoupledLioOdometry::process(
         );
     }
 
+    imu_timer.stop();
     result.predicted_pose =
         filter.state().pose;
 
@@ -136,6 +139,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    ScanTimer deskew_timer(ScanPhase::deskew);
     result.deskew =
         Deskewer::deskew(
             raw_scan,
@@ -143,6 +147,7 @@ TightlyCoupledLioOdometry::process(
             reference_timestamp_ns
         );
 
+    deskew_timer.stop();
     if (
         result.deskew.cloud.empty() ||
         result.deskew.dropped_points != 0
@@ -163,6 +168,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    ScanTimer registration_timer(ScanPhase::registration);
     result.lidar_linearization =
         PointToPlaneMeasurement::linearize(
             result.deskew.cloud,
@@ -171,6 +177,7 @@ TightlyCoupledLioOdometry::process(
             options_.lidar_measurement
         );
 
+    registration_timer.stop();
     if (
         result.lidar_linearization.correspondences <
         options_.min_correspondences
@@ -184,6 +191,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    ScanTimer eskf_timer(ScanPhase::eskf);
     filter.correctLinearizedLeastSquares(
         result.lidar_linearization.normal_matrix,
         result.lidar_linearization.gradient
@@ -195,6 +203,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    eskf_timer.stop();
     state_ =
         filter.state();
 
@@ -241,6 +250,7 @@ TightlyCoupledLioOdometry::process(
     if (
         options_.update_temporal_stability
     ) {
+        ScanTimer evidence_timer(ScanPhase::evidence);
         const SurfelEvidenceAccumulator evidence =
             PointToPlaneMeasurement::
                 collectStabilityEvidence(
@@ -250,6 +260,7 @@ TightlyCoupledLioOdometry::process(
                     options_.lidar_measurement
                 );
 
+        evidence_timer.stop();
         result.stability_evidence_voxels =
             evidence.size();
 
@@ -268,6 +279,7 @@ TightlyCoupledLioOdometry::process(
      * ------------------------------------------------
      */
 
+    ScanTimer transform_timer(ScanPhase::transform);
     const PointCloud world_cloud =
         transformCloud(
             result.deskew.cloud,
@@ -287,6 +299,8 @@ TightlyCoupledLioOdometry::process(
      *
      * They are not stacked on top of each other.
      */
+    transform_timer.stop();
+    ScanTimer fusion_timer(ScanPhase::fusion);
     if (
         options_.use_stability_map_fusion
     ) {
@@ -343,6 +357,7 @@ TightlyCoupledLioOdometry::process(
         );
     }
 
+    fusion_timer.stop();
     map_.finalize();
 
     /*
