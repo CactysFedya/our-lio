@@ -637,6 +637,77 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
   }
 }
 
+// Research-only export. No changes to the estimator or normal benchmark.
+void neuralExport(std::string_view scenario, int seed, int scans) {
+  const auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans);
+  const auto opts = makeOptions(scenario, "live", "b");
+  TightlyCoupledLioOdometry odometry(opts);
+  odometry.initialize(referenceCloud(data, "live"), data.initial);
+  const auto emit = [](const Vec3 &v) {
+    for (int k = 0; k < 3; ++k) std::cout << ',' << v[k];
+  };
+  for (std::size_t i = 0; i < data.scans.size(); ++i) {
+    const auto stamp = (i + 1) * kScan;
+    const ImuState previous = odometry.state();
+    const auto begin = data.imu.begin() + static_cast<std::ptrdiff_t>(20 * i);
+    const std::vector<ImuSample> imu(begin, begin + 21);
+    Vec3 a = Vec3::Zero(), w = Vec3::Zero();
+    for (const auto &sample : imu) {
+      a += sample.acceleration_mps2;
+      w += sample.angular_velocity_rps;
+    }
+    a /= static_cast<double>(imu.size());
+    w /= static_cast<double>(imu.size());
+    Vec3 av = Vec3::Zero(), wv = Vec3::Zero();
+    for (const auto &sample : imu) {
+      av += (sample.acceleration_mps2 - a).cwiseAbs2();
+      wv += (sample.angular_velocity_rps - w).cwiseAbs2();
+    }
+    av = (av / static_cast<double>(imu.size())).cwiseSqrt();
+    wv = (wv / static_cast<double>(imu.size())).cwiseSqrt();
+    const auto result = odometry.process(data.scans[i], imu, stamp);
+    const auto &state = odometry.state();
+    const Mat3 re = previous.pose.rotation.transpose() * state.pose.rotation;
+    const Vec3 te = previous.pose.rotation.transpose() *
+                    (state.pose.translation - previous.pose.translation);
+    const Vec3 er = logRotation(re);
+    const auto &lin = result.lidar_linearization;
+    const auto &cov = odometry.covariance();
+    const bool valid = result.success && previous.timestamp_ns == stamp - kScan &&
+        state.timestamp_ns == stamp && er.allFinite() && te.allFinite() &&
+        a.allFinite() && w.allFinite() && av.allFinite() && wv.allFinite() &&
+        state.gyro_bias.allFinite() && state.accel_bias.allFinite() &&
+        cov.allFinite() && lin.pose_information_eigenvalues.allFinite();
+    std::cout << scenario << ',' << seed << ',' << i + 1 << ',' << stamp
+              << ',' << state.timestamp_ns << ',' << valid
+              << ',' << static_cast<int>(result.correction_status);
+    emit(a); emit(w); emit(av); emit(wv); emit(te); emit(er);
+    emit(state.gyro_bias); emit(state.accel_bias);
+    std::cout << ',' << lin.correspondences
+              << ',' << lin.observable_directions
+              << ',' << lin.pose_information_eigenvalues[0]
+              << ',' << lin.pose_information_eigenvalues[5];
+    for (int k = 0; k < 6; ++k) std::cout << ',' << cov(k,k);
+    if (valid) {
+      const Pose t0 = truthAt(stamp - kScan), t1 = truthAt(stamp);
+      const Mat3 rg = t0.rotation.transpose() * t1.rotation;
+      const Vec3 tg = t0.rotation.transpose() * (t1.translation - t0.translation);
+      // Right correction E = D_est^-1 * D_gt, tangent [rho, phi].
+      const Vec3 phi = logRotation(re.transpose() * rg);
+      const Vec3 trans = re.transpose() * (tg - te);
+      const double theta = phi.norm();
+      const double c = theta < 1e-4 ? 1.0/12.0 + theta*theta/720.0
+          : (1.0 - 0.5*theta/std::tan(0.5*theta))/(theta*theta);
+      const Vec3 rho = trans - 0.5*phi.cross(trans) +
+                       c*phi.cross(phi.cross(trans));
+      emit(rho); emit(phi);
+    } else {
+      std::cout << ",,,,,,";
+    }
+    std::cout << '\n';
+  }
+}
+
 using VoxelKey = std::array<int, 3>;
 struct SupportPoints {
   Vec3 low = Vec3::Constant(std::numeric_limits<double>::infinity());
@@ -840,6 +911,27 @@ int main(int argc, char **argv) try {
         for (int seed = 17201; seed < 17213; ++seed)
           diagnose(scenario, map, seed, scans, rejected);
     return scans && rejected ? 0 : 1;
+  }
+  if (argc == 5 && std::string_view(argv[1]) == "--neural-data") {
+    const int runs = boundedArg(argv[2], 1, 4096);
+    const int scans = boundedArg(argv[3], 2, 100);
+    const int first = boundedArg(argv[4], 1, 1'000'000);
+    std::cout << std::setprecision(17)
+              << "scenario,seed,scan,stamp_ns,estimate_stamp_ns,valid,status";
+    for (const auto prefix : {"acc_mean", "gyro_mean", "acc_std", "gyro_std",
+                              "increment_t", "increment_r", "gyro_bias", "acc_bias"})
+      for (const auto axis : {"x", "y", "z"})
+        std::cout << ",f_" << prefix << '_' << axis;
+    std::cout << ",f_matches,f_observable,f_info_min,f_info_max";
+    for (int k = 0; k < 6; ++k) std::cout << ",f_cov_" << k;
+    std::cout << ",y_rho_x,y_rho_y,y_rho_z,y_phi_x,y_phi_y,y_phi_z\n";
+    for (const auto scenario : {"iid", "shared", "temporal", "corridor",
+                                "plane", "parallel", "wall", "oblique",
+                                "sparse", "offset", "polar", "microgap",
+                                "crease", "slide", "long"})
+      for (int seed = first; seed < first + runs; ++seed)
+        neuralExport(scenario, seed, scans);
+    return 0;
   }
   if (argc < 3 || argc > 4) {
     throw std::runtime_error(
