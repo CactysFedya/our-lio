@@ -170,9 +170,43 @@ void selfTest() {
             << averages.transpose() << " n=6000\n";
 }
 
-Pose truthAt(std::uint64_t stamp) {
+struct ResearchMotion {
+  Vec3 velocity, amplitude, angular_rate, angular_amplitude;
+  double frequency, angular_frequency;
+  explicit ResearchMotion(std::uint64_t seed) {
+    std::mt19937_64 engine(seed ^ 0x9e3779b97f4a7c15ULL);
+    std::uniform_real_distribution<double> u(-1., 1.);
+    velocity = Vec3(.48 + .30*u(engine), .18*u(engine), .035*u(engine));
+    amplitude = Vec3(.16*u(engine), .30*u(engine), .08*u(engine));
+    angular_rate = Vec3(.035*u(engine), .035*u(engine), .22*u(engine));
+    angular_amplitude = Vec3(.12*u(engine), .12*u(engine), .35*u(engine));
+    frequency = .45 + .22*u(engine);
+    angular_frequency = .7 + .25*u(engine);
+  }
+  Vec3 position(double t) const {
+    return Vec3(.073, -.027, 1.046) + velocity*t +
+           amplitude*std::sin(frequency*t);
+  }
+  Vec3 speed(double t) const {
+    return velocity + amplitude*(frequency*std::cos(frequency*t));
+  }
+  Vec3 acceleration(double t) const {
+    return amplitude*(-frequency*frequency*std::sin(frequency*t));
+  }
+  Mat3 rotation(double t) const {
+    return expRotation(Vec3(.06, -.04, .13) + angular_rate*t +
+                       angular_amplitude*std::sin(angular_frequency*t));
+  }
+};
+
+Pose truthAt(std::uint64_t stamp, const ResearchMotion *motion = nullptr) {
   const double seconds = static_cast<double>(stamp) * 1e-9;
   Pose truth;
+  if (motion) {
+    truth.translation = motion->position(seconds);
+    truth.rotation = motion->rotation(seconds);
+    return truth;
+  }
   truth.translation = kVelocity * seconds + Vec3(.073, -.027, 1.046);
   truth.rotation = expRotation(Vec3(.06, -.04, .13 + .16 * seconds));
   return truth;
@@ -237,7 +271,7 @@ std::vector<Target> environment(std::string_view scenario) {
   return targets;
 }
 
-std::vector<ImuSample> imuSequence(int scans, Random &rng) {
+std::vector<ImuSample> imuSequence(int scans, Random &rng, const ResearchMotion *motion = nullptr) {
   std::vector<ImuSample> samples;
   const Vec3 path_axis(.06, -.04, .13);
   const double eps = 1e-5;
@@ -245,13 +279,16 @@ std::vector<ImuSample> imuSequence(int scans, Random &rng) {
   Vec3 accel_bias = 1e-3 * rng.vector();
   for (int index = 0; index <= scans * 20; ++index) {
     const auto stamp = kStep * static_cast<std::uint64_t>(index);
-    const Mat3 r = truthAt(stamp).rotation;
+    const Mat3 r = truthAt(stamp, motion).rotation;
     const Vec3 omega =
         logRotation(
             r.transpose() *
-            expRotation(path_axis + Vec3(0, 0, .16 * (index * kDt + eps)))) /
+            (motion ? motion->rotation(index*kDt + eps)
+                    : expRotation(path_axis + Vec3(0, 0, .16 * (index * kDt + eps))))) /
         eps;
-    const Vec3 specific = r.transpose() * Vec3(0, 0, 9.80665);
+    Vec3 world_accel(0, 0, 9.80665);
+    if (motion) world_accel += motion->acceleration(index*kDt);
+    const Vec3 specific = r.transpose() * world_accel;
     ImuSample sample;
     sample.timestamp_ns = stamp;
     sample.angular_velocity_rps =
@@ -274,7 +311,7 @@ struct Inputs {
   PointCloud first_scan;
 };
 
-Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
+Inputs generate(std::string_view scenario, std::uint64_t seed, int scans, const ResearchMotion *motion = nullptr) {
   Random initial_rng(seed * 8);
   Random lidar_rng(seed * 8 + 1);
   Random imu_rng(seed * 8 + 2);
@@ -283,21 +320,21 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
   Random first_rng(seed * 8 + 5);
   const auto targets = environment(scenario);
   Inputs data;
-  data.initial.pose = truthAt(0);
+  data.initial.pose = truthAt(0, motion);
   data.initial.pose.rotation *= expRotation(.015 * initial_rng.vector());
   data.initial.pose.translation += .035 * initial_rng.vector();
   if (scenario == "offset")
     data.initial.pose.translation += Vec3(.16, .11, .07);
   if (scenario == "slide")
     data.initial.pose.translation += Vec3(.12, .0, .0);
-  data.initial.velocity = kVelocity + .025 * initial_rng.vector();
-  data.imu = imuSequence(scans, imu_rng);
+  data.initial.velocity = (motion ? motion->speed(0) : kVelocity) + .025 * initial_rng.vector();
+  data.imu = imuSequence(scans, imu_rng, motion);
   for (const auto &target : targets) {
     data.world.push_back({target.world, 0});
     const double ds =
         .012 * surveyed_rng.scalar() + .010 * (target.world.x() + .25);
     data.surveyed.push_back({target.world + ds * target.normal, 0});
-    data.first_scan.push_back({truthAt(0).inverse().transform(target.world) +
+    data.first_scan.push_back({truthAt(0, motion).inverse().transform(target.world) +
                                    kLidarStd * first_rng.vector(),
                                0});
   }
@@ -317,7 +354,7 @@ Inputs generate(std::string_view scenario, std::uint64_t seed, int scans) {
       const double offset = scenario == "shared" || scenario == "temporal"
                                 ? offsets[target.group]
                                 : 0.;
-      const auto local = truthAt(stamp).inverse().transform(
+      const auto local = truthAt(stamp, motion).inverse().transform(
           target.world + offset * target.normal);
       Vec3 noise = kLidarStd * lidar_rng.vector();
       if (scenario == "polar") {
@@ -638,8 +675,10 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
 }
 
 // Research-only export. No changes to the estimator or normal benchmark.
-void neuralExport(std::string_view scenario, int seed, int scans) {
-  const auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans);
+void neuralExport(std::string_view scenario, int seed, int scans, bool varied) {
+  const ResearchMotion profile(static_cast<std::uint64_t>(seed));
+  const ResearchMotion *motion = varied ? &profile : nullptr;
+  const auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans, motion);
   const auto opts = makeOptions(scenario, "live", "b");
   TightlyCoupledLioOdometry odometry(opts);
   odometry.initialize(referenceCloud(data, "live"), data.initial);
@@ -689,7 +728,7 @@ void neuralExport(std::string_view scenario, int seed, int scans) {
               << ',' << lin.pose_information_eigenvalues[5];
     for (int k = 0; k < 6; ++k) std::cout << ',' << cov(k,k);
     if (valid) {
-      const Pose t0 = truthAt(stamp - kScan), t1 = truthAt(stamp);
+      const Pose t0 = truthAt(stamp - kScan, motion), t1 = truthAt(stamp, motion);
       const Mat3 rg = t0.rotation.transpose() * t1.rotation;
       const Vec3 tg = t0.rotation.transpose() * (t1.translation - t0.translation);
       // Right correction E = D_est^-1 * D_gt, tangent [rho, phi].
@@ -912,7 +951,9 @@ int main(int argc, char **argv) try {
           diagnose(scenario, map, seed, scans, rejected);
     return scans && rejected ? 0 : 1;
   }
-  if (argc == 5 && std::string_view(argv[1]) == "--neural-data") {
+  if (argc == 5 && (std::string_view(argv[1]) == "--neural-data" ||
+                    std::string_view(argv[1]) == "--neural-varied")) {
+    const bool varied = std::string_view(argv[1]) == "--neural-varied";
     const int runs = boundedArg(argv[2], 1, 4096);
     const int scans = boundedArg(argv[3], 2, 100);
     const int first = boundedArg(argv[4], 1, 1'000'000);
@@ -930,7 +971,7 @@ int main(int argc, char **argv) try {
                                 "sparse", "offset", "polar", "microgap",
                                 "crease", "slide", "long"})
       for (int seed = first; seed < first + runs; ++seed)
-        neuralExport(scenario, seed, scans);
+        neuralExport(scenario, seed, scans, varied);
     return 0;
   }
   if (argc < 3 || argc > 4) {
