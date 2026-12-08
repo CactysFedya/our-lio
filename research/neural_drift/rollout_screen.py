@@ -183,17 +183,59 @@ def main():
             if safe:
                 candidates.append((objective,gain))
         chosen[name] = min(candidates)[1]
+    # Adaptive translation-only screening. Preserve LIO rotation; weak
+    # observability is necessary evidence to intervene, not proof of error.
+    # Raw information eigenvalue ratio is a heuristic (mixed metric units).
+    imin, imax = features.index("f_info_min"), features.index("f_info_max")
+    def ratio(x):
+        return np.maximum(x[:, imin], 0.)/np.maximum(x[:, imax], 1e-12)
+    train_ratios = np.concatenate([ratio(x) for x,y in sets["train"].values()])
+    thresholds = np.unique(np.quantile(train_ratios, [.1,.25,.5]))
+    def adapt(x, pred, gain, threshold):
+        out = np.zeros_like(pred)
+        mask = (ratio(x) <= threshold) & (x[:, imax] > 0)
+        out[mask, :3] = gain*pred[mask, :3]
+        return out
+    def adaptive_scene(rows, name, gain, threshold):
+        groups = defaultdict(list)
+        for key,x,y,preds in rows:
+            groups[key[0]].append(score(x,y,adapt(x,preds[name],gain,threshold),features))
+        return {k: aggregate(v) for k,v in groups.items()}
+    adaptive = {}
+    for name in ("ridge","gru"):
+        candidates = [(1.,0.,float(thresholds[0]))]
+        for threshold in thresholds:
+            for gain in (.25,.5,1.):
+                res = adaptive_scene(valrows,name,gain,threshold)
+                checks = ("ate_m","terminal_m","terminal_deg","translation_tangent_rmse_mm")
+                safe = all(res[s][k] <= 1.05*base[s][k]+1e-10 for s in base for k in checks)
+                objective = np.mean([res[s]["ate_m"]/max(base[s]["ate_m"],1e-12) for s in base])
+                if safe:
+                    candidates.append((float(objective),gain,float(threshold)))
+        _, gain, threshold = min(candidates)
+        adaptive[name] = {"gain":gain,"threshold":threshold}
     print("validation-selected gains:", chosen, "proxy scenes:", sorted(PROXY))
+    print("adaptive translation-only:", adaptive)
+    print("observability ratio by split and scene (p10,p50,p90):")
+    for split, rows in cache.items():
+        scene_ratios = defaultdict(list)
+        for key,x,y,preds in rows:
+            scene_ratios[key[0]].append(ratio(x))
+        for scene, values in sorted(scene_ratios.items()):
+            print(split, scene, np.quantile(np.concatenate(values), [.1,.5,.9]))
     report = {"scope":"open-loop SE3 composition, frozen baseline increments, no map feedback",
               "train_seeds":sorted(train),"validation_seeds":sorted(val),"test_seeds":sorted(test),
               "proxy_scenes":sorted(PROXY),"heldout_scenes":sorted(HOLDOUT),
-              "gain":chosen,"splits":{}}
+              "gain":chosen,"adaptive":adaptive,"splits":{}}
     for split, rows in cache.items():
         results = defaultdict(list)
         detail = []
         for key,x,y,preds in rows:
             preds["ridge_gated"] = preds["ridge"]*chosen["ridge"]
             preds["gru_gated"] = preds["gru"]*chosen["gru"]
+            for name in ("ridge","gru"):
+                cfg = adaptive[name]
+                preds[name+"_adaptive"] = adapt(x,preds[name],cfg["gain"],cfg["threshold"])
             rr = {name:score(x,y,pred,features) for name,pred in preds.items()}
             detail.append({"scene":key[0],"seed":key[1],"models":rr})
             for name, result in rr.items():
@@ -205,9 +247,9 @@ def main():
             print(f"{name:12s} ATE {r['ate_m']:.4f} m  terminal {r['terminal_m']:.4f} m  rotation {r['terminal_deg']:.4f} deg")
         for scene in sorted({d["scene"] for d in detail}):
             rr = [d for d in detail if d["scene"] == scene]
-            print(scene, "ATE zero/ridge/gru/gated:",
+            print(scene, "ATE zero/ridge/gru/gated/adaptive:",
                   " ".join(f"{np.mean([d['models'][n]['ate_m'] for d in rr]):.4f}"
-                           for n in ("zero","ridge","gru","ridge_gated","gru_gated")))
+                           for n in ("zero","ridge","gru","ridge_gated","gru_gated","ridge_adaptive","gru_adaptive")))
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
     print("Saved",a.output)
 
