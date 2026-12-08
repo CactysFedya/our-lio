@@ -1,0 +1,48 @@
+name: Synthetic qualification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/synthetic-qualification.yml'
+      - 'docs/audit/synthetic-qualification.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 761461c8c41d80078984c98e9d357845615e52af
+          persist-credentials: false
+      - name: Verify revision
+        run: test "$(git rev-parse HEAD)" = 761461c8c41d80078984c98e9d357845615e52af
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOUR_LIO_BUILD_ROS2=OFF
+      - name: Build benchmark targets
+        run: cmake --build build --parallel 2 --target dirty_voxels_benchmark eskf_research_benchmark
+      - name: Capture environment
+        run: |
+          mkdir -p results
+          { git rev-parse HEAD; uname -a; g++ --version; cmake --version; lscpu; } > results/environment.txt
+      - name: Compare map finalization
+        run: |
+          for mode in full dirty; do
+            timeout 120s ./build/dirty_voxels_benchmark "$mode" > "results/map-$mode.csv" 2> "results/map-$mode.log"
+          done
+      - name: Compare estimator and IMU profiles
+        run: timeout 180s ./build/eskf_research_benchmark > results/eskf.csv 2> results/eskf.log
+      - name: Publish benchmark output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-qualification-v2-c7
+          path: results/
+          if-no-files-found: warn
