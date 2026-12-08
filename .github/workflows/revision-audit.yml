@@ -1,0 +1,52 @@
+name: Revision audit
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/revision-audit.yml'
+      - 'docs/audit/revisions.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovered-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+        revision:
+          - name: V1
+            sha: f098df61c3199dc5f9cdd9a19d5427a67afee03e
+            tests: 30
+          - name: V2-C7
+            sha: 761461c8c41d80078984c98e9d357845615e52af
+            tests: 44
+    name: ${{ matrix.revision.name }} / ${{ matrix.build_type }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision.sha }}
+          persist-credentials: false
+      - name: Verify revision
+        env:
+          EXPECTED_SHA: ${{ matrix.revision.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DOUR_LIO_BUILD_ROS2=OFF
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Verify registered tests
+        env:
+          EXPECTED_TESTS: ${{ matrix.revision.tests }}
+        run: |
+          ctest --test-dir build --show-only=json-v1 > tests.json
+          python3 -c 'import json, os; count = len(json.load(open("tests.json"))["tests"]); print("Registered tests:", count); assert count == int(os.environ["EXPECTED_TESTS"])'
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
