@@ -1,0 +1,85 @@
+name: Map uncertainty follow-up
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/map-uncertainty.yml'
+      - 'docs/audit/map-uncertainty.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 13003
+            scenarios: 9
+          - seed: 23103
+            scenarios: 5
+          - seed: 37103
+            scenarios: 4
+    name: Geometry seed ${{ matrix.seed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 761461c8c41d80078984c98e9d357845615e52af
+          persist-credentials: false
+      - name: Verify revision
+        run: test "$(git rev-parse HEAD)" = 761461c8c41d80078984c98e9d357845615e52af
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOUR_LIO_BUILD_ROS2=OFF
+          cmake --build build --parallel 2 --target pose_consistency_benchmark
+      - name: Math control and bounded screening
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          mkdir -p results
+          ./build/pose_consistency_benchmark --self-test > results/self-test.log
+          timeout 300s ./build/pose_consistency_benchmark 2 8 "$SEED" > results/geometry.csv 2> results/geometry.log
+      - name: Verify coverage and summarize
+        env:
+          SEED: ${{ matrix.seed }}
+          SCENARIOS: ${{ matrix.scenarios }}
+        run: |
+          python3 - <<'PY' > results/summary.json
+          import csv, json, os, math, collections, statistics
+          rows = list(csv.DictReader(open("results/geometry.csv")))
+          expected = int(os.environ["SCENARIOS"]) * 4 * 15 * 8 * 2
+          assert len(rows) == expected, (len(rows), expected)
+          assert {int(r["seed"]) for r in rows} == {int(os.environ["SEED"]), int(os.environ["SEED"]) + 1}
+          groups = collections.defaultdict(list)
+          for r in rows:
+              groups[(r["scenario"], r["seed"], r["map"], r["variant"])].append(r)
+          assert len(groups) == expected // 8
+          assert all(sorted(int(r["scan"]) for r in rs) == list(range(1, 9)) for rs in groups.values())
+          out = []
+          for (scenario, seed, mode, variant), rs in sorted(groups.items()):
+              aligned = [r for r in rs if r["truth_stamp_ns"] == r["estimate_stamp_ns"]]
+              item = dict(scenario=scenario, seed=int(seed), map=mode, variant=variant,
+                          scans=len(rs), accepted=sum(r["accepted"] == "1" for r in rs), aligned=len(aligned))
+              for field in ("position_m", "gauge_position_m", "rotation_rad", "nees_pose", "nees_position", "nees_rotation", "map_plane_rmse_m", "floor_thickness_m"):
+                  v = [float(r[field]) for r in aligned if r[field]]
+                  valid = [x for x in v if math.isfinite(x)]
+                  item[field] = dict(median=statistics.median(valid) if valid else None, finite=len(valid), expected=len(aligned))
+              final = next(r for r in rs if int(r["scan"]) == 8)
+              item["final_scan"] = {k: (float(final[k]) if final[k] and math.isfinite(float(final[k])) else None) for k in ("position_m", "gauge_position_m", "nees_pose", "floor_thickness_m")}
+              out.append(item)
+          print(json.dumps(out, indent=2, allow_nan=False))
+          PY
+      - name: Publish screening results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: map-uncertainty-seed-${{ matrix.seed }}
+          path: results/
+          if-no-files-found: warn
