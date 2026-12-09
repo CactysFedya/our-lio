@@ -750,3 +750,8 @@ add_executable(registration_geometry_benchmark tests/registration_geometry_bench
 target_link_libraries(registration_geometry_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME registration_geometry_benchmark COMMAND registration_geometry_benchmark)
 set_tests_properties(registration_geometry_benchmark PROPERTIES TIMEOUT 180)
+
+add_executable(registration_pca_gicp_benchmark tests/registration_pca_gicp_benchmark.cpp)
+target_link_libraries(registration_pca_gicp_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME registration_pca_gicp_benchmark COMMAND registration_pca_gicp_benchmark)
+set_tests_properties(registration_pca_gicp_benchmark PROPERTIES TIMEOUT 300)
