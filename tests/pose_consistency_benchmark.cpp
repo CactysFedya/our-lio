@@ -685,6 +685,8 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
   odometry.initialize(referenceCloud(data, "live"), data.initial);
   const Pose start_est = odometry.state().pose;
   const Pose start_truth = truthAt(0, motion);
+  ErrorStateFilter imu_only(odometry.state(), odometry.covariance(),
+                            opts.eskf_noise, opts.imu_model);
   const auto emit = [](const Vec3 &v) {
     for (int k = 0; k < 3; ++k) std::cout << ',' << v[k];
   };
@@ -707,6 +709,16 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
     }
     av = (av / static_cast<double>(imu.size())).cwiseSqrt();
     wv = (wv / static_cast<double>(imu.size())).cwiseSqrt();
+    ErrorStateFilter prior(previous, odometry.covariance(),
+                           opts.eskf_noise, opts.imu_model);
+    if (diagnostics) {
+      if (previous.timestamp_ns == imu.front().timestamp_ns)
+        for (std::size_t k=1; k<imu.size(); ++k)
+          prior.predict(imu[k-1], imu[k]);
+      if (imu_only.state().timestamp_ns == imu.front().timestamp_ns)
+        for (std::size_t k=1; k<imu.size(); ++k)
+          imu_only.predict(imu[k-1], imu[k]);
+    }
     const auto result = odometry.process(data.scans[i], imu, stamp);
     const auto &state = odometry.state();
     const Mat3 re = previous.pose.rotation.transpose() * state.pose.rotation;
@@ -784,6 +796,37 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
       for (int j=0; j<3; ++j)
         for (int k=j; k<3; ++k)
           std::cout << ',' << body_tt(j,k);
+      const auto &ip = prior.state();
+      const auto &io = imu_only.state();
+      const bool prior_ok = ip.timestamp_ns == stamp &&
+          state.timestamp_ns == stamp && ip.pose.translation.allFinite() &&
+          previous.velocity.allFinite() && state.pose.rotation.allFinite();
+      const double dt = static_cast<double>(kScan)*1e-9;
+      std::cout << ',' << prior_ok;
+      if (prior_ok) {
+        // Right translation shifts, retaining the posterior orientation.
+        emit(state.pose.rotation.transpose() *
+             (ip.pose.translation-state.pose.translation));
+        emit(state.pose.rotation.transpose() *
+             (previous.pose.translation+dt*previous.velocity-state.pose.translation));
+        emit(previous.pose.rotation.transpose()*previous.velocity);
+        emit(state.pose.rotation.transpose()*state.velocity);
+      } else {
+        for (int k=0;k<12;++k) std::cout << ',';
+      }
+      const bool imu_ok = io.timestamp_ns == stamp &&
+          io.pose.translation.allFinite() && io.pose.rotation.allFinite();
+      std::cout << ',' << imu_ok;
+      if (imu_ok) {
+        const Vec3 ep = start_est.rotation.transpose() *
+                        (io.pose.translation-start_est.translation);
+        const Vec3 gp = start_truth.rotation.transpose() *
+                        (gt.translation-start_truth.translation);
+        const Mat3 eR = start_est.rotation.transpose()*io.pose.rotation;
+        const Mat3 gR = start_truth.rotation.transpose()*gt.rotation;
+        std::cout << ',' << (ep-gp).norm() << ','
+                  << logRotation(eR.transpose()*gR).norm();
+      } else std::cout << ",,";
     }
     std::cout << '\n';
   }
@@ -1024,6 +1067,13 @@ int main(int argc, char **argv) try {
       for (int j=0; j<3; ++j)
         for (int k=j; k<3; ++k)
           std::cout << ",d_body_tt_" << j << k;
+      std::cout << ",d_prior_valid";
+      for (const auto prefix : {"d_prior_shift_", "d_cv_shift_",
+                                "d_prev_body_vel_", "d_post_body_vel_"})
+        for (const auto axis : {"x","y","z"})
+          std::cout << ',' << prefix << axis;
+      std::cout << ",d_imu_only_valid,d_imu_only_position_error_m,"
+                   "d_imu_only_rotation_error_rad";
     }
     std::cout << '\n';
     for (const auto scenario : {"iid", "shared", "temporal", "corridor",
