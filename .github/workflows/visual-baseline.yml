@@ -1,0 +1,37 @@
+name: Visual baseline export D4a
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/dynamic_motion_ab_benchmark.cpp'
+      - 'tools/audit/check_visual_export.py'
+      - 'docs/audit/visual-baseline.md'
+      - '.github/workflows/visual-baseline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOUR_LIO_BUILD_ROS2=OFF
+      - run: cmake --build build --parallel 2 --target dynamic_motion_ab_benchmark
+      - name: Compare ordinary and export runs
+        run: |
+          set -o pipefail
+          mkdir -p results
+          ./build/dynamic_motion_ab_benchmark > results/plain.log
+          ./build/dynamic_motion_ab_benchmark --export results/visual > results/export.log
+          diff -u results/plain.log results/export.log
+          python3 tools/audit/check_visual_export.py results/visual results/export.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-baseline
+          path: results/
+          if-no-files-found: warn
