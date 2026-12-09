@@ -341,10 +341,13 @@ struct MapFusionResult {
     double mean_geometry_weight = 0.0;
 };
 
+enum class FinalizeMode { full, dirty };
+
 class VoxelMap {
 public:
     explicit VoxelMap(
-        double voxel_size
+        double voxel_size,
+        FinalizeMode finalize_mode = FinalizeMode::full
     );
 
     void clear();
@@ -496,6 +499,8 @@ private:
 
         std::size_t map_persistence_updates = 0;
 
+        bool geometry_dirty = false;
+
         bool has_stability_scan = false;
 
         std::uint64_t last_stability_scan = 0;
@@ -506,7 +511,13 @@ private:
         const Vec3& point
     ) const;
 
+    // Список ключей сохраняет корректность при копировании и rehash карты.
+    Accumulator& geometryVoxel(const VoxelKey& key);
+    static void rebuildSurfel(Accumulator& voxel);
+
     double voxel_size_;
+    FinalizeMode finalize_mode_;
+    std::vector<VoxelKey> dirty_keys_;
 
     std::unordered_map<
         VoxelKey,

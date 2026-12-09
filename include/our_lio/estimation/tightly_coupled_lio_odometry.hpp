@@ -15,6 +15,7 @@ namespace our_lio {
 
 struct TightlyCoupledLioOptions {
     double voxel_size = 0.40;
+    FinalizeMode finalize_mode = FinalizeMode::full;
 
     EskfNoise eskf_noise;
 
