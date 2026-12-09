@@ -650,6 +650,11 @@ add_test(
     COMMAND voxel_map_snapshot_test
 )
 
+option(OUR_LIO_BUILD_ROSBAG "Enable direct MCAP replay in the ROS 2 runner" OFF)
+if(OUR_LIO_BUILD_ROSBAG AND NOT OUR_LIO_BUILD_ROS2)
+    message(FATAL_ERROR "OUR_LIO_BUILD_ROSBAG requires OUR_LIO_BUILD_ROS2")
+endif()
+
 if(OUR_LIO_BUILD_ROS2)
 
     find_package(
@@ -723,6 +728,12 @@ if(OUR_LIO_BUILD_ROS2)
         sensor_msgs
         nav_msgs
     )
+    if(OUR_LIO_BUILD_ROSBAG)
+        find_package(rosbag2_cpp REQUIRED)
+        find_package(rosbag2_storage REQUIRED)
+        ament_target_dependencies(our_lio_ros2_runner rosbag2_cpp rosbag2_storage)
+        target_compile_definitions(our_lio_ros2_runner PRIVATE OUR_LIO_HAS_ROSBAG=1)
+    endif()
 
 endif()
 

@@ -1,6 +1,10 @@
 #include "our_lio/estimation/tightly_coupled_lio_odometry.hpp"
 
 #include <rclcpp/rclcpp.hpp>
+#ifdef OUR_LIO_HAS_ROSBAG
+#include <rosbag2_cpp/reader.hpp>
+#include <rclcpp/serialization.hpp>
+#endif
 
 #include <nav_msgs/msg/odometry.hpp>
 
@@ -524,7 +528,22 @@ public:
                 )
             );
 
+        offline_bag_ = declare_parameter<std::string>("offline_bag", "");
+        offline_duration_s_ = declare_parameter<double>("offline_duration_s", 0.0);
+        offline_max_imu_gap_s_ = declare_parameter<double>("offline_max_imu_gap_s", 0.020);
+        if (!offline_bag_.empty()) {
+#ifndef OUR_LIO_HAS_ROSBAG
+            throw std::runtime_error("Build with OUR_LIO_BUILD_ROSBAG=ON");
+#endif
+            if (!std::isfinite(offline_duration_s_) || offline_duration_s_ < 0 ||
+                offline_duration_s_ > 1e7 || !std::isfinite(offline_max_imu_gap_s_) ||
+                offline_max_imu_gap_s_ <= 0) {
+                throw std::invalid_argument("Invalid offline replay limits");
+            }
+            publish_map_ = false;
+        }
         prepareOutputFiles();
+        if (!offline_bag_.empty()) return;
 
         odom_pub_ =
             create_publisher<
@@ -686,6 +705,88 @@ public:
             lidar_to_imu_translation_.y(),
             lidar_to_imu_translation_.z()
         );
+    }
+
+    bool isOffline() const { return !offline_bag_.empty(); }
+
+    void replayBag() {
+#ifdef OUR_LIO_HAS_ROSBAG
+        rosbag2_cpp::Reader reader;
+        rosbag2_storage::StorageOptions storage;
+        storage.uri = offline_bag_;
+        storage.storage_id = "mcap";
+        reader.open(storage, rosbag2_cpp::ConverterOptions{"cdr", "cdr"});
+        rosbag2_storage::StorageFilter filter;
+        filter.topics = {"/livox/imu", "/livox/lidar"};
+        reader.set_filter(filter);
+        bool imu_found = false, lidar_found = false;
+        for (const auto& topic : reader.get_all_topics_and_types()) {
+            if (topic.name == "/livox/imu" && topic.type == "sensor_msgs/msg/Imu") imu_found = true;
+            if (topic.name == "/livox/lidar" && topic.type == "sensor_msgs/msg/PointCloud2") lidar_found = true;
+        }
+        if (!imu_found || !lidar_found) throw std::runtime_error("Required bag topics/types missing");
+        const auto start = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            reader.get_metadata().starting_time.time_since_epoch()).count();
+        const auto cutoff = offline_duration_s_ > 0
+            ? start + static_cast<std::int64_t>(offline_duration_s_ * 1e9)
+            : std::numeric_limits<std::int64_t>::max();
+        rclcpp::Serialization<sensor_msgs::msg::Imu> imu_decoder;
+        rclcpp::Serialization<sensor_msgs::msg::PointCloud2> lidar_decoder;
+        std::size_t tail_imu = 0;
+        std::int64_t last_recv = std::numeric_limits<std::int64_t>::min();
+        const auto begin = std::chrono::steady_clock::now();
+        RCLCPP_INFO(get_logger(), "OFFLINE MCAP start duration=%.3fs max_imu_gap=%.6fs",
+                    offline_duration_s_, offline_max_imu_gap_s_);
+        while (rclcpp::ok() && reader.has_next()) {
+            const auto bag = reader.read_next();
+            if (bag->recv_timestamp < last_recv) {
+                throw std::runtime_error("Nonmonotonic bag receive timestamp");
+            }
+            last_recv = bag->recv_timestamp;
+            const bool tail = bag->recv_timestamp > cutoff;
+            if (tail && pending_scans_.empty()) break;
+            if (tail && bag->recv_timestamp - cutoff > 1000000000LL) {
+                throw std::runtime_error("IMU tail exceeds one second");
+            }
+            if (bag->topic_name == "/livox/imu") {
+                sensor_msgs::msg::Imu msg;
+                rclcpp::SerializedMessage bytes(*bag->serialized_data);
+                imu_decoder.deserialize_message(&bytes, &msg);
+                const auto t = stampNs(msg.header.stamp);
+                if (offline_imu_read_) {
+                    if (t <= offline_last_imu_ns_) throw std::runtime_error("Nonmonotonic raw IMU timestamp");
+                    const double gap = double(t - offline_last_imu_ns_) * 1e-9;
+                    offline_raw_max_gap_s_ = std::max(offline_raw_max_gap_s_, gap);
+                    if (gap > offline_max_imu_gap_s_) throw std::runtime_error("Raw IMU gap exceeds offline limit");
+                }
+                offline_last_imu_ns_ = t;
+                ++offline_imu_read_;
+                if (tail) ++tail_imu;
+                onImu(msg);
+            } else if (bag->topic_name == "/livox/lidar" && !tail) {
+                sensor_msgs::msg::PointCloud2 msg;
+                rclcpp::SerializedMessage bytes(*bag->serialized_data);
+                lidar_decoder.deserialize_message(&bytes, &msg);
+                ++offline_lidar_read_;
+                onLidar(msg);
+            }
+            offline_pending_max_ = std::max(offline_pending_max_, pending_scans_.size());
+            if (pending_scans_.size() > 256) throw std::runtime_error("Offline pending LiDAR limit exceeded");
+        }
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        RCLCPP_INFO(get_logger(),
+                    "OFFLINE INPUT lidar=%zu imu=%zu tail_imu=%zu processed=%zu success=%zu failed=%zu pending=%zu pending_max=%zu raw_max_gap_s=%.9f wall_s=%.3f",
+                    offline_lidar_read_, offline_imu_read_, tail_imu, processed_scans_,
+                    successful_scans_, failed_scans_, pending_scans_.size(), offline_pending_max_,
+                    offline_raw_max_gap_s_, seconds);
+        if (!rclcpp::ok() || !odometry_->initialized() || !pending_scans_.empty() ||
+            offline_lidar_read_ != processed_scans_ + 1) {
+            throw std::runtime_error("Offline input incomplete: inspect counters and partial outputs");
+        }
+        RCLCPP_INFO(get_logger(), "OFFLINE INPUT COMPLETE (not an accuracy verdict)");
+#else
+        throw std::runtime_error("Offline reader not built");
+#endif
     }
 
 private:
@@ -954,6 +1055,7 @@ private:
             std::chrono::steady_clock::now();
 
         if (!scan.has_value()) {
+            if (isOffline()) throw std::runtime_error("Offline LiDAR decode rejected");
             return;
         }
 
@@ -1679,6 +1781,16 @@ private:
             return;
         }
 
+        if (isOffline()) {
+            for (std::size_t i = 1; i < imu_samples->size(); ++i) {
+                const double gap = double((*imu_samples)[i].timestamp_ns -
+                    (*imu_samples)[i-1].timestamp_ns) * 1e-9;
+                if (gap > offline_max_imu_gap_s_) {
+                    throw std::runtime_error("Offline IMU window gap exceeds limit");
+                }
+            }
+        }
+
         const auto begin =
             std::chrono::steady_clock::now();
 
@@ -2141,6 +2253,7 @@ private:
         const ImuState& state,
         const std::uint64_t timestamp_ns
     ) {
+        if (isOffline()) return;
         nav_msgs::msg::Odometry msg;
 
         msg.header.stamp =
@@ -2200,6 +2313,7 @@ private:
         const Pose& pose,
         const std::uint64_t timestamp_ns
     ) {
+        if (isOffline()) return;
         sensor_msgs::msg::PointCloud2 msg;
 
         msg.header.stamp =
@@ -2730,6 +2844,12 @@ private:
     std::string trajectory_path_;
     std::string final_map_path_;
 
+    std::string offline_bag_;
+    double offline_duration_s_ = 0.0;
+    double offline_max_imu_gap_s_ = 0.020;
+    std::size_t offline_imu_read_ = 0, offline_lidar_read_ = 0, offline_pending_max_ = 0;
+    std::uint64_t offline_last_imu_ns_ = 0;
+    double offline_raw_max_gap_s_ = 0.0;
     std::string trace_path_;
     std::ofstream trace_;
     std::ofstream diagnostics_;
@@ -2771,13 +2891,21 @@ int main(
             OurLioRos2Runner
         >();
 
-    rclcpp::spin(
-        node
-    );
+    int status = 0;
+    if (node->isOffline()) {
+        try {
+            node->replayBag();
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(node->get_logger(), "OFFLINE INPUT FAILED: %s", e.what());
+            status = 2;
+        }
+    } else {
+        rclcpp::spin(node);
+    }
 
     node->exportFinalMap();
 
-    rclcpp::shutdown();
+    if (rclcpp::ok()) rclcpp::shutdown();
 
-    return 0;
+    return status;
 }
