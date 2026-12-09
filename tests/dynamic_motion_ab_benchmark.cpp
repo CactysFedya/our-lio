@@ -8,6 +8,11 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
+#include <locale>
+#include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using namespace our_lio;
@@ -752,9 +757,87 @@ struct Metrics {
     }
 };
 
+struct ExportSample {
+    std::uint64_t stamp;
+    Pose truth;
+    Pose baseline;
+    Pose stability;
+};
+
+std::ofstream exportFile(const std::filesystem::path& path) {
+    std::ofstream out(path);
+    out.imbue(std::locale::classic());
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out << std::setprecision(17);
+    return out;
+}
+
+void writePose(std::ostream& out, std::uint64_t stamp, const Pose& pose) {
+    const Eigen::Quaterniond q(pose.rotation);
+    out << stamp / 1000000000ULL << '.'
+        << std::setw(9) << std::setfill('0') << stamp % 1000000000ULL
+        << std::setfill(' ') << ' '
+        << pose.translation.x() << ' ' << pose.translation.y() << ' '
+        << pose.translation.z() << ' ' << q.x() << ' ' << q.y() << ' '
+        << q.z() << ' ' << q.w() << '\n';
+}
+
+void writeCloud(const std::filesystem::path& path, const PointCloud& cloud) {
+    auto out = exportFile(path);
+    out << "ply\nformat ascii 1.0\nelement vertex " << cloud.size()
+        << "\nproperty double x\nproperty double y\nproperty double z\nend_header\n";
+    for (const auto& p : cloud)
+        out << p.position.x() << ' ' << p.position.y() << ' ' << p.position.z() << '\n';
+    out.close();
+}
+
+void writeSurfels(const std::filesystem::path& path, const VoxelMap& map) {
+    const auto surfels = map.surfelSnapshot();
+    auto out = exportFile(path);
+    out << "ply\nformat ascii 1.0\nelement vertex " << surfels.size()
+        << "\nproperty double x\nproperty double y\nproperty double z"
+        << "\nproperty double nx\nproperty double ny\nproperty double nz\nend_header\n";
+    for (const auto& s : surfels)
+        out << s.mean.x() << ' ' << s.mean.y() << ' ' << s.mean.z() << ' '
+            << s.normal.x() << ' ' << s.normal.y() << ' ' << s.normal.z() << '\n';
+    out.close();
+}
+
+void exportResults(const std::filesystem::path& dir, const Environment& env,
+                   const std::vector<ExportSample>& samples,
+                   const VoxelMap& baseline, const VoxelMap& stability) {
+    if (!std::filesystem::create_directories(dir))
+        throw std::runtime_error("Export directory already exists; choose a fresh path");
+    auto truth = exportFile(dir / "truth.tum");
+    auto base = exportFile(dir / "baseline.tum");
+    auto stable = exportFile(dir / "stability.tum");
+    auto csv = exportFile(dir / "errors.csv");
+    csv << "stamp_ns,baseline_position_m,stability_position_m,baseline_z_m,stability_z_m\n";
+    for (const auto& r : samples) {
+        writePose(truth, r.stamp, r.truth);
+        writePose(base, r.stamp, r.baseline);
+        writePose(stable, r.stamp, r.stability);
+        const Vec3 a = r.baseline.translation - r.truth.translation;
+        const Vec3 b = r.stability.translation - r.truth.translation;
+        csv << r.stamp << ',' << a.norm() << ',' << b.norm() << ','
+            << a.z() << ',' << b.z() << '\n';
+    }
+    truth.close(); base.close(); stable.close(); csv.close();
+    writeCloud(dir / "truth-static.ply", env.static_world);
+    writeCloud(dir / "truth-initial-dynamic.ply", env.dynamic_patch);
+    writeSurfels(dir / "baseline-map.ply", baseline);
+    writeSurfels(dir / "stability-map.ply", stability);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) try {
+    if (argc != 1 && (argc != 3 || std::string_view(argv[1]) != "--export")) {
+        std::cerr << "Usage: dynamic_motion_ab_benchmark [--export NEW_DIRECTORY]\n";
+        return EXIT_FAILURE;
+    }
+    const bool exporting = argc == 3;
+    std::vector<ExportSample> samples;
     constexpr int total_scans =
         kWarmupScans +
         kDynamicScans;
@@ -797,6 +880,8 @@ int main() {
         reference,
         initial_state
     );
+
+    if (exporting) samples.push_back({0, initial_state.pose, initial_state.pose, initial_state.pose});
 
     /*
      * Track the SAME map element through the whole
@@ -937,6 +1022,8 @@ int main() {
             truthPose(
                 end_ns
             );
+
+        if (exporting) samples.push_back({end_ns, truth, baseline_result.corrected_pose, stability_result.corrected_pose});
 
         const double baseline_translation_error =
             (
@@ -1295,6 +1382,8 @@ int main() {
         << minimum_fusion_weight
         << '\n';
 
+    if (exporting) exportResults(argv[2], environment, samples, baseline.map(), stability.map());
+
     std::cout
         << "\nBENCHMARK COMPLETED\n";
 
@@ -1304,4 +1393,7 @@ int main() {
      * First observe the full estimator behaviour.
      */
     return EXIT_SUCCESS;
+} catch (const std::exception& e) {
+    std::cerr << "FAILED: " << e.what() << '\n';
+    return EXIT_FAILURE;
 }
