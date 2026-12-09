@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -467,12 +468,18 @@ public:
          * The algorithm must be materialized only after the
          * profile parameter has been declared and validated.
          */
-        odometry_ =
-            std::make_unique<
-                TightlyCoupledLioOdometry
-            >(
-                makeProfileOptions(stability_profile_)
-            );
+        auto options = makeProfileOptions(stability_profile_);
+        const bool dirty = declare_parameter<bool>("dirty_voxels", false);
+        options.checked_correction = declare_parameter<bool>("checked_correction", false);
+        options.reset_covariance = declare_parameter<bool>("reset_covariance", false);
+        if (options.reset_covariance && !options.checked_correction) {
+            throw std::invalid_argument("reset_covariance requires checked_correction in this runner");
+        }
+        options.finalize_mode = dirty ? our_lio::FinalizeMode::dirty : our_lio::FinalizeMode::full;
+        trace_path_ = declare_parameter<std::string>("trace_csv", "");
+        RCLCPP_INFO(get_logger(), "dirty_voxels=%d checked_correction=%d reset_covariance=%d",
+                    int(dirty), int(options.checked_correction), int(options.reset_covariance));
+        odometry_ = std::make_unique<TightlyCoupledLioOdometry>(options);
 
         reliable_input_ =
             declare_parameter<bool>(
@@ -728,6 +735,18 @@ private:
                 "Cannot open trajectory file: " +
                 trajectory_path_
             );
+        }
+
+        if (!trace_path_.empty()) {
+            prepare_parent(trace_path_);
+            trace_.open(trace_path_, std::ios::out | std::ios::trunc);
+            if (!trace_) throw std::runtime_error("Cannot open trace CSV: " + trace_path_);
+            trace_ << std::setprecision(17)
+                   << "scan_ns,prior_ns,state_ns,success,correction_status,prediction_committed,"
+                      "imu_samples,max_imu_gap_s,window_s,correspondences,core_ms,"
+                      "prior_x,prior_y,prior_z,pred_x,pred_y,pred_z,state_x,state_y,state_z,"
+                      "vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,p_trace,p_z,"
+                      "observable_directions,info_min,info_max,imu_buffer,pending_scans,map_voxels\n";
         }
 
         diagnostics_
@@ -1663,6 +1682,7 @@ private:
         const auto begin =
             std::chrono::steady_clock::now();
 
+        const ImuState prior_state = odometry_->state();
         const TightlyCoupledLioResult result =
             odometry_->process(
                 scan.cloud,
@@ -1680,6 +1700,8 @@ private:
             >(
                 end - begin
             ).count();
+
+        writeTrace(scan, prior_state, *imu_samples, result, core_ms);
 
         ++processed_scans_;
 
@@ -1718,10 +1740,16 @@ private:
                 );
             }
 
-            /*
-             * Core state was not persisted on failure.
-             * Keep previous_reference_ns_ unchanged.
-             */
+            // Checked mode can commit a valid prediction without a LiDAR
+            // correction. Advance the runner's IMU window only in that case.
+            // Never publish that prediction as a successful registered scan.
+            if (result.prediction_committed) {
+                if (odometry_->state().timestamp_ns != scan.max_timestamp_ns ||
+                    scan.max_timestamp_ns <= previous_reference_ns_) {
+                    throw std::runtime_error("Inconsistent committed prediction timestamp");
+                }
+                previous_reference_ns_ = scan.max_timestamp_ns;
+            }
             return;
         }
 
@@ -2334,6 +2362,40 @@ private:
         diagnostics_.flush();
     }
 
+    void writeTrace(const PendingScan& scan, const ImuState& prior,
+                    const std::vector<ImuSample>& imu,
+                    const TightlyCoupledLioResult& result, double core_ms) {
+        if (!trace_.is_open()) return;
+        const auto& state = odometry_->state();
+        const auto& cov = odometry_->covariance();
+        const auto& lin = result.lidar_linearization;
+        double max_gap = 0.0;
+        for (std::size_t i = 1; i < imu.size(); ++i) {
+            max_gap = std::max(max_gap, double(imu[i].timestamp_ns - imu[i-1].timestamp_ns)*1e-9);
+        }
+        const auto vec = [this](const Vec3& v) {
+            trace_ << ',' << v.x() << ',' << v.y() << ',' << v.z();
+        };
+        trace_ << scan.max_timestamp_ns << ',' << prior.timestamp_ns << ',' << state.timestamp_ns
+               << ',' << int(result.success) << ',' << int(result.correction_status)
+               << ',' << int(result.prediction_committed) << ',' << imu.size() << ',' << max_gap
+               << ',' << double(scan.max_timestamp_ns - prior.timestamp_ns)*1e-9
+               << ',' << lin.correspondences << ',' << core_ms;
+        vec(prior.pose.translation);
+        vec(result.predicted_pose.translation);
+        vec(state.pose.translation);
+        vec(state.velocity);
+        vec(state.gyro_bias);
+        vec(state.accel_bias);
+        trace_ << ',' << cov.trace() << ',' << cov(5,5)
+               << ',' << lin.observable_directions
+               << ',' << lin.pose_information_eigenvalues.minCoeff()
+               << ',' << lin.pose_information_eigenvalues.maxCoeff()
+               << ',' << imu_buffer_.size() << ',' << pending_scans_.size()
+               << ',' << odometry_->map().voxelCount() << '\n';
+        trace_.flush();
+    }
+
     void writeDiagnostics(
         const PendingScan& scan,
         const TightlyCoupledLioResult& result,
@@ -2668,6 +2730,8 @@ private:
     std::string trajectory_path_;
     std::string final_map_path_;
 
+    std::string trace_path_;
+    std::ofstream trace_;
     std::ofstream diagnostics_;
     std::ofstream trajectory_;
 
