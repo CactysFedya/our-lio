@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
-MODES=("baseline","orientation","velocity","both")
+MODES=("baseline","orientation","velocity","both","gravity-oracle","gravity-static")
 
 
 def load(path,mode):
@@ -37,7 +37,7 @@ def load(path,mode):
             return v
         pos=values("d_position_error_m")
         angle=values("d_rotation_error_rad")
-        vel=values("d_world_velocity_error_mps")
+        vel=values("d_aligned_velocity_error_mps" if "d_aligned_velocity_error_mps" in rows[0] else "d_world_velocity_error_mps")
         tilt=values("d_tilt_error_rad")
         imu=values("d_imu_only_position_error_m")
         out[key]=dict(ate_m=math.sqrt(mean(x*x for x in pos)),
@@ -61,8 +61,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("directory",type=Path)
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--modes",nargs="+",choices=MODES,default=list(MODES[:4]))
     a=p.parse_args()
-    data={m:load(a.directory/f"init-{m}.csv",m) for m in MODES}
+    modes=a.modes
+    if "baseline" not in modes or len(set(modes))!=len(modes):
+        p.error("Select distinct modes including baseline")
+    data={m:load(a.directory/f"init-{m}.csv",m) for m in modes}
     keys=set(data["baseline"])
     if len(keys)!=90 or {k[1] for k in keys}!=set(range(17019,17025)):
         raise ValueError("Expected 90 paired diagnostic routes")
@@ -76,14 +80,14 @@ def main():
     groups={"all":sorted(keys)}
     for scene in sorted({k[0] for k in keys}):
         groups[scene]=sorted(k for k in keys if k[0]==scene)
-    report=dict(scope=__doc__,groups={},routes=[])
+    report=dict(scope="retrospective initialization and gravity ablations; live map; known-static calibration is simulated, not a continuous stop-to-motion sequence",groups={},routes=[])
     for key in sorted(keys):
         report["routes"].append(dict(scene=key[0],seed=key[1],
-                                     modes={m:data[m][key] for m in MODES}))
+                                     modes={m:data[m][key] for m in modes}))
     for group,kk in groups.items():
         print("\n",group,len(kk),"routes")
         summary={}
-        for m in MODES:
+        for m in modes:
             rr=[data[m][k] for k in kk]
             row={f+"_mean":mean(r[f] for r in rr)
                  for f in ("ate_m","terminal_m","terminal_deg","velocity_rmse_mps",
