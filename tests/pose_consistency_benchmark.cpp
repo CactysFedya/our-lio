@@ -687,6 +687,30 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
     data.initial.pose.rotation = truthAt(0, motion).rotation;
   if (init_mode == "velocity" || init_mode == "both")
     data.initial.velocity = motion ? motion->speed(0.) : kVelocity;
+  // Keep the initial pose, map and velocity unchanged. Gravity lives in
+  // the estimator's world frame, which need not be gravity-aligned.
+  if (init_mode == "gravity-oracle") {
+    data.initial.gravity = data.initial.pose.rotation *
+        truthAt(0, motion).rotation.transpose() * Vec3(0.,0.,-9.80665);
+  }
+  if (init_mode == "gravity-static") {
+    // Separate simulated, known-stationary calibration at the starting
+    // attitude, NOT a contiguous stop-to-motion trajectory. Match the
+    // initial accel bias of imuSequence; use independent white noise.
+    Random bias_rng(static_cast<std::uint64_t>(seed)*8+2);
+    const Vec3 unused_gyro_bias = 1e-4*bias_rng.vector();
+    (void)unused_gyro_bias;
+    const Vec3 accel_bias = 1e-3*bias_rng.vector();
+    Random calibration_rng(static_cast<std::uint64_t>(seed)*8+6);
+    const Vec3 specific = truthAt(0, motion).rotation.transpose()*Vec3(0.,0.,9.80665);
+    Vec3 mean = Vec3::Zero();
+    for (int k=0;k<400;++k)
+      mean += specific + accel_bias + (.05/std::sqrt(kDt))*calibration_rng.vector();
+    mean /= 400.;
+    if (!mean.allFinite() || mean.norm()<1e-9)
+      throw std::runtime_error("Invalid stationary acceleration average");
+    data.initial.gravity = -9.80665 * data.initial.pose.rotation * mean.normalized();
+  }
   const auto opts = makeOptions(scenario, "live", variant);
   TightlyCoupledLioOdometry odometry(opts);
   odometry.initialize(referenceCloud(data, "live"), data.initial);
@@ -835,12 +859,14 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
                   << logRotation(eR.transpose()*gR).norm();
       } else std::cout << ",,";
       const Vec3 gt_velocity = motion ? motion->speed(static_cast<double>(stamp)*1e-9) : kVelocity;
-      const Vec3 estimated_up = state.pose.rotation.transpose()*Vec3::UnitZ();
+      const Vec3 estimated_up = state.pose.rotation.transpose()*(-state.gravity.normalized());
       const Vec3 true_up = gt.rotation.transpose()*Vec3::UnitZ();
       const double tilt = std::atan2(estimated_up.cross(true_up).norm(),
                                      estimated_up.dot(true_up));
       std::cout << ',' << init_mode << ','
-                << (state.velocity-gt_velocity).norm() << ',' << tilt;
+                << (state.velocity-gt_velocity).norm() << ',' << tilt
+                << ',' << (start_est.rotation.transpose()*state.velocity -
+                           start_truth.rotation.transpose()*gt_velocity).norm();
     }
     std::cout << '\n';
   }
@@ -1058,7 +1084,8 @@ int main(int argc, char **argv) try {
     const std::string_view variant = diagnostics ? argv[5] : "b";
     const std::string_view init_mode = argc == 7 ? argv[6] : "baseline";
     if (init_mode != "baseline" && init_mode != "orientation" &&
-        init_mode != "velocity" && init_mode != "both")
+        init_mode != "velocity" && init_mode != "both" &&
+        init_mode != "gravity-oracle" && init_mode != "gravity-static")
       throw std::runtime_error("Invalid research initialization mode");
     if (variant != "b" && variant != "rank" &&
         variant != "obs-diag" && variant != "obs-project")
@@ -1092,7 +1119,8 @@ int main(int argc, char **argv) try {
           std::cout << ',' << prefix << axis;
       std::cout << ",d_imu_only_valid,d_imu_only_position_error_m,"
                    "d_imu_only_rotation_error_rad,d_init_mode,"
-                   "d_world_velocity_error_mps,d_tilt_error_rad";
+                   "d_world_velocity_error_mps,d_tilt_error_rad,"
+                   "d_aligned_velocity_error_mps";
     }
     std::cout << '\n';
     for (const auto scenario : {"iid", "shared", "temporal", "corridor",
