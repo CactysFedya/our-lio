@@ -735,3 +735,8 @@ if(UNIX)
     add_executable(dirty_voxels_benchmark tests/dirty_voxels_benchmark.cpp)
     target_link_libraries(dirty_voxels_benchmark PRIVATE our_lio_core)
 endif()
+
+add_executable(surfel_pose_covariance_test tests/surfel_pose_covariance_test.cpp)
+target_include_directories(surfel_pose_covariance_test PRIVATE include)
+target_link_libraries(surfel_pose_covariance_test PRIVATE Eigen3::Eigen)
+add_test(NAME surfel_pose_covariance_test COMMAND surfel_pose_covariance_test)
