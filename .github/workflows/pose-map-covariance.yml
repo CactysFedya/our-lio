@@ -1,0 +1,36 @@
+name: Pose map covariance D1
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/audit/pose_map_covariance.py'
+      - 'docs/audit/pose-map-covariance.md'
+      - '.github/workflows/pose-map-covariance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  analytic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [61501, 61511]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Analytic and Monte Carlo checks
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -o pipefail
+          mkdir -p results
+          python3 tools/audit/pose_map_covariance.py --seed "$SEED" --out results/pose-map-results.csv | tee results/check.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pose-map-d1-${{ matrix.seed }}
+          path: results/
+          if-no-files-found: warn
