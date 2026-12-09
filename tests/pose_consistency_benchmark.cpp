@@ -776,6 +776,14 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
       for (int j=0; j<6; ++j)
         for (int k=j; k<6; ++k)
           std::cout << ',' << lin.pose_observability_projector(j,k);
+      // Conditional translation information (rotation held fixed).
+      // ESKF position error is world-additive; a right translation
+      // correction of the current increment is in the current body frame.
+      const Mat3 body_tt = state.pose.rotation.transpose() *
+          lin.pose_information.bottomRightCorner<3,3>() * state.pose.rotation;
+      for (int j=0; j<3; ++j)
+        for (int k=j; k<3; ++k)
+          std::cout << ',' << body_tt(j,k);
     }
     std::cout << '\n';
   }
@@ -1013,6 +1021,9 @@ int main(int argc, char **argv) try {
         for (int j=0; j<6; ++j)
           for (int k=j; k<6; ++k)
             std::cout << ',' << prefix << j << k;
+      for (int j=0; j<3; ++j)
+        for (int k=j; k<3; ++k)
+          std::cout << ",d_body_tt_" << j << k;
     }
     std::cout << '\n';
     for (const auto scenario : {"iid", "shared", "temporal", "corridor",
