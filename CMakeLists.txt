@@ -740,3 +740,8 @@ add_executable(surfel_pose_covariance_test tests/surfel_pose_covariance_test.cpp
 target_include_directories(surfel_pose_covariance_test PRIVATE include)
 target_link_libraries(surfel_pose_covariance_test PRIVATE Eigen3::Eigen)
 add_test(NAME surfel_pose_covariance_test COMMAND surfel_pose_covariance_test)
+
+add_executable(anchor_cross_covariance_test tests/anchor_cross_covariance_test.cpp)
+target_include_directories(anchor_cross_covariance_test PRIVATE include)
+target_link_libraries(anchor_cross_covariance_test PRIVATE Eigen3::Eigen)
+add_test(NAME anchor_cross_covariance_test COMMAND anchor_cross_covariance_test)

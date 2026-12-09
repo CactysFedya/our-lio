@@ -1,0 +1,41 @@
+name: Anchor cross covariance D3
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'CMakeLists.txt'
+      - 'tests/anchor_cross_covariance_test.cpp'
+      - 'docs/audit/anchor-cross-covariance.md'
+      - '.github/workflows/anchor-cross-covariance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  anchors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DOUR_LIO_BUILD_ROS2=OFF
+      - run: cmake --build build --parallel 2 --target anchor_cross_covariance_test
+      - name: Check both seeds
+        run: |
+          set -o pipefail
+          mkdir -p results
+          ctest --test-dir build -R '^anchor_cross_covariance_test$' --output-on-failure --no-tests=error
+          for seed in 61901 61911; do
+            ./build/anchor_cross_covariance_test "$seed" | tee "results/seed-$seed.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anchor-d3-${{ matrix.build_type }}
+          path: results/
+          if-no-files-found: warn
