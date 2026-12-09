@@ -675,13 +675,16 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
 }
 
 // Research-only export. No changes to the estimator or normal benchmark.
-void neuralExport(std::string_view scenario, int seed, int scans, bool varied) {
+void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
+                  std::string_view variant, bool diagnostics) {
   const ResearchMotion profile(static_cast<std::uint64_t>(seed));
   const ResearchMotion *motion = varied ? &profile : nullptr;
   const auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans, motion);
-  const auto opts = makeOptions(scenario, "live", "b");
+  const auto opts = makeOptions(scenario, "live", variant);
   TightlyCoupledLioOdometry odometry(opts);
   odometry.initialize(referenceCloud(data, "live"), data.initial);
+  const Pose start_est = odometry.state().pose;
+  const Pose start_truth = truthAt(0, motion);
   const auto emit = [](const Vec3 &v) {
     for (int k = 0; k < 3; ++k) std::cout << ',' << v[k];
   };
@@ -742,6 +745,37 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied) {
       emit(rho); emit(phi);
     } else {
       std::cout << ",,,,,,";
+    }
+    if (diagnostics) {
+      // Fixed common start pose, exactly as in the offline composition.
+      // Score aligned prediction-only states as well as accepted updates.
+      std::cout << ',' << variant;
+      const Pose gt = truthAt(stamp, motion);
+      const Pose gt_prev = truthAt(stamp - kScan, motion);
+      if (state.timestamp_ns == stamp && state.pose.translation.allFinite() &&
+          state.pose.rotation.allFinite()) {
+        const Vec3 ep = start_est.rotation.transpose() *
+                        (state.pose.translation - start_est.translation);
+        const Vec3 gp = start_truth.rotation.transpose() *
+                        (gt.translation - start_truth.translation);
+        const Mat3 eR = start_est.rotation.transpose() * state.pose.rotation;
+        const Mat3 gR = start_truth.rotation.transpose() * gt.rotation;
+        std::cout << ',' << (ep-gp).norm() << ','
+                  << logRotation(eR.transpose()*gR).norm();
+      } else {
+        std::cout << ",,";
+      }
+      std::cout << ',' << (gt.translation-gt_prev.translation).norm()
+                << ',' << lin.mean_absolute_residual
+                << ',' << lin.characteristic_lever_m;
+      // Diagnostic information matrix is in the ESKF measurement chart
+      // at the predicted pose, not in the right-increment output chart.
+      for (int j=0; j<6; ++j)
+        for (int k=j; k<6; ++k)
+          std::cout << ',' << lin.pose_information(j,k);
+      for (int j=0; j<6; ++j)
+        for (int k=j; k<6; ++k)
+          std::cout << ',' << lin.pose_observability_projector(j,k);
     }
     std::cout << '\n';
   }
@@ -951,9 +985,15 @@ int main(int argc, char **argv) try {
           diagnose(scenario, map, seed, scans, rejected);
     return scans && rejected ? 0 : 1;
   }
-  if (argc == 5 && (std::string_view(argv[1]) == "--neural-data" ||
-                    std::string_view(argv[1]) == "--neural-varied")) {
+  if ((argc == 5 || argc == 6) &&
+      (std::string_view(argv[1]) == "--neural-data" ||
+       std::string_view(argv[1]) == "--neural-varied")) {
     const bool varied = std::string_view(argv[1]) == "--neural-varied";
+    const bool diagnostics = argc == 6;
+    const std::string_view variant = diagnostics ? argv[5] : "b";
+    if (variant != "b" && variant != "rank" &&
+        variant != "obs-diag" && variant != "obs-project")
+      throw std::runtime_error("Neural export variant must be b, rank, obs-diag or obs-project");
     const int runs = boundedArg(argv[2], 1, 4096);
     const int scans = boundedArg(argv[3], 2, 100);
     const int first = boundedArg(argv[4], 1, 1'000'000);
@@ -965,13 +1005,22 @@ int main(int argc, char **argv) try {
         std::cout << ",f_" << prefix << '_' << axis;
     std::cout << ",f_matches,f_observable,f_info_min,f_info_max";
     for (int k = 0; k < 6; ++k) std::cout << ",f_cov_" << k;
-    std::cout << ",y_rho_x,y_rho_y,y_rho_z,y_phi_x,y_phi_y,y_phi_z\n";
+    std::cout << ",y_rho_x,y_rho_y,y_rho_z,y_phi_x,y_phi_y,y_phi_z";
+    if (diagnostics) {
+      std::cout << ",variant,d_position_error_m,d_rotation_error_rad,"
+                   "d_truth_step_m,d_mean_abs_residual_m,d_lever_m";
+      for (const auto prefix : {"d_info_", "d_projector_"})
+        for (int j=0; j<6; ++j)
+          for (int k=j; k<6; ++k)
+            std::cout << ',' << prefix << j << k;
+    }
+    std::cout << '\n';
     for (const auto scenario : {"iid", "shared", "temporal", "corridor",
                                 "plane", "parallel", "wall", "oblique",
                                 "sparse", "offset", "polar", "microgap",
                                 "crease", "slide", "long"})
       for (int seed = first; seed < first + runs; ++seed)
-        neuralExport(scenario, seed, scans, varied);
+        neuralExport(scenario, seed, scans, varied, variant, diagnostics);
     return 0;
   }
   if (argc < 3 || argc > 4) {
