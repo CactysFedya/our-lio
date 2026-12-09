@@ -1,0 +1,41 @@
+name: Surfel pose covariance D2
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'CMakeLists.txt'
+      - 'tests/surfel_pose_covariance_test.cpp'
+      - 'docs/audit/surfel-pose-covariance.md'
+      - '.github/workflows/surfel-pose-covariance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DOUR_LIO_BUILD_ROS2=OFF
+      - run: cmake --build build --parallel 2 --target surfel_pose_covariance_test
+      - name: Check both seeds
+        run: |
+          set -o pipefail
+          mkdir -p results
+          ctest --test-dir build -R '^surfel_pose_covariance_test$' --output-on-failure --no-tests=error
+          for seed in 61701 61711; do
+            ./build/surfel_pose_covariance_test "$seed" | tee "results/seed-$seed.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: surfel-d2-${{ matrix.build_type }}
+          path: results/
+          if-no-files-found: warn
