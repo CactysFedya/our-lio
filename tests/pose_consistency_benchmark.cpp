@@ -676,10 +676,17 @@ void run(const Inputs &data, std::string_view scenario, std::uint64_t seed,
 
 // Research-only export. No changes to the estimator or normal benchmark.
 void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
-                  std::string_view variant, bool diagnostics) {
+                  std::string_view variant, bool diagnostics,
+                  std::string_view init_mode) {
   const ResearchMotion profile(static_cast<std::uint64_t>(seed));
   const ResearchMotion *motion = varied ? &profile : nullptr;
-  const auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans, motion);
+  auto data = generate(scenario, static_cast<std::uint64_t>(seed), scans, motion);
+  // Truth-assisted initialization for causal ablation only; no truth
+  // is supplied to the estimator after initialization.
+  if (init_mode == "orientation" || init_mode == "both")
+    data.initial.pose.rotation = truthAt(0, motion).rotation;
+  if (init_mode == "velocity" || init_mode == "both")
+    data.initial.velocity = motion ? motion->speed(0.) : kVelocity;
   const auto opts = makeOptions(scenario, "live", variant);
   TightlyCoupledLioOdometry odometry(opts);
   odometry.initialize(referenceCloud(data, "live"), data.initial);
@@ -827,6 +834,13 @@ void neuralExport(std::string_view scenario, int seed, int scans, bool varied,
         std::cout << ',' << (ep-gp).norm() << ','
                   << logRotation(eR.transpose()*gR).norm();
       } else std::cout << ",,";
+      const Vec3 gt_velocity = motion ? motion->speed(static_cast<double>(stamp)*1e-9) : kVelocity;
+      const Vec3 estimated_up = state.pose.rotation.transpose()*Vec3::UnitZ();
+      const Vec3 true_up = gt.rotation.transpose()*Vec3::UnitZ();
+      const double tilt = std::atan2(estimated_up.cross(true_up).norm(),
+                                     estimated_up.dot(true_up));
+      std::cout << ',' << init_mode << ','
+                << (state.velocity-gt_velocity).norm() << ',' << tilt;
     }
     std::cout << '\n';
   }
@@ -1036,12 +1050,16 @@ int main(int argc, char **argv) try {
           diagnose(scenario, map, seed, scans, rejected);
     return scans && rejected ? 0 : 1;
   }
-  if ((argc == 5 || argc == 6) &&
+  if ((argc == 5 || argc == 6 || argc == 7) &&
       (std::string_view(argv[1]) == "--neural-data" ||
        std::string_view(argv[1]) == "--neural-varied")) {
     const bool varied = std::string_view(argv[1]) == "--neural-varied";
-    const bool diagnostics = argc == 6;
+    const bool diagnostics = argc >= 6;
     const std::string_view variant = diagnostics ? argv[5] : "b";
+    const std::string_view init_mode = argc == 7 ? argv[6] : "baseline";
+    if (init_mode != "baseline" && init_mode != "orientation" &&
+        init_mode != "velocity" && init_mode != "both")
+      throw std::runtime_error("Invalid research initialization mode");
     if (variant != "b" && variant != "rank" &&
         variant != "obs-diag" && variant != "obs-project")
       throw std::runtime_error("Neural export variant must be b, rank, obs-diag or obs-project");
@@ -1073,7 +1091,8 @@ int main(int argc, char **argv) try {
         for (const auto axis : {"x","y","z"})
           std::cout << ',' << prefix << axis;
       std::cout << ",d_imu_only_valid,d_imu_only_position_error_m,"
-                   "d_imu_only_rotation_error_rad";
+                   "d_imu_only_rotation_error_rad,d_init_mode,"
+                   "d_world_velocity_error_mps,d_tilt_error_rad";
     }
     std::cout << '\n';
     for (const auto scenario : {"iid", "shared", "temporal", "corridor",
@@ -1081,7 +1100,7 @@ int main(int argc, char **argv) try {
                                 "sparse", "offset", "polar", "microgap",
                                 "crease", "slide", "long"})
       for (int seed = first; seed < first + runs; ++seed)
-        neuralExport(scenario, seed, scans, varied, variant, diagnostics);
+        neuralExport(scenario, seed, scans, varied, variant, diagnostics, init_mode);
     return 0;
   }
   if (argc < 3 || argc > 4) {
