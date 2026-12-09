@@ -745,3 +745,8 @@ add_executable(anchor_cross_covariance_test tests/anchor_cross_covariance_test.c
 target_include_directories(anchor_cross_covariance_test PRIVATE include)
 target_link_libraries(anchor_cross_covariance_test PRIVATE Eigen3::Eigen)
 add_test(NAME anchor_cross_covariance_test COMMAND anchor_cross_covariance_test)
+
+add_executable(registration_geometry_benchmark tests/registration_geometry_benchmark.cpp)
+target_link_libraries(registration_geometry_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME registration_geometry_benchmark COMMAND registration_geometry_benchmark)
+set_tests_properties(registration_geometry_benchmark PROPERTIES TIMEOUT 180)
