@@ -765,3 +765,8 @@ add_executable(shared_plane_yaw_benchmark tests/shared_plane_yaw_benchmark.cpp)
 target_link_libraries(shared_plane_yaw_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME shared_plane_yaw_benchmark COMMAND shared_plane_yaw_benchmark)
 set_tests_properties(shared_plane_yaw_benchmark PROPERTIES TIMEOUT 180)
+
+add_executable(structural_tracker_benchmark tests/structural_tracker_benchmark.cpp)
+target_link_libraries(structural_tracker_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME structural_tracker_benchmark COMMAND structural_tracker_benchmark)
+set_tests_properties(structural_tracker_benchmark PROPERTIES TIMEOUT 480)
