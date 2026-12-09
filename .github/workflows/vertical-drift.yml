@@ -1,0 +1,68 @@
+name: Vertical drift diagnostics
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/vertical-drift.yml'
+      - 'tools/audit/vertical_*'
+      - 'docs/audit/vertical-drift.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vertical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 13005
+            scenarios: 9
+          - seed: 23105
+            scenarios: 5
+          - seed: 37105
+            scenarios: 4
+    name: Vertical seed ${{ matrix.seed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 761461c8c41d80078984c98e9d357845615e52af
+          path: v2
+          persist-credentials: false
+      - name: Instrument benchmark only
+        run: |
+          mkdir -p results
+          python3 tools/audit/vertical_instrument.py v2
+          git -C v2 diff -- tests/pose_consistency_benchmark.cpp > results/benchmark.patch
+          test "$(git -C v2 diff --name-only)" = tests/pose_consistency_benchmark.cpp
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Build
+        run: |
+          cmake -S v2 -B v2/build -DCMAKE_BUILD_TYPE=Release -DOUR_LIO_BUILD_ROS2=OFF
+          cmake --build v2/build --parallel 2 --target pose_consistency_benchmark
+      - name: Run bounded paired screening
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          v2/build/pose_consistency_benchmark --self-test > results/self-test.log
+          timeout 300s v2/build/pose_consistency_benchmark 1 12 "$SEED" > results/geometry.csv 2> results/geometry.log
+      - name: Validate and summarize
+        env:
+          SEED: ${{ matrix.seed }}
+          SCENARIOS: ${{ matrix.scenarios }}
+        run: python3 tools/audit/vertical_summary.py results/geometry.csv "$SEED" "$SCENARIOS" 12 > results/summary.json
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vertical-seed-${{ matrix.seed }}
+          path: results/
+          if-no-files-found: warn
