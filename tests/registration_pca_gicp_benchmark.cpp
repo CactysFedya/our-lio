@@ -32,9 +32,11 @@ struct Linearization {
     int count = 0;
 };
 
-enum class Method { plane, point, gicp };
+enum class Method { plane, point, gicp, guarded_plane };
+constexpr double guard_relative_threshold = 1e-4;
 const char* name(Method m) {
     if(m==Method::plane) return "point_to_plane_pca";
+    if(m==Method::guarded_plane) return "point_to_plane_guarded";
     if(m==Method::point) return "point_to_point";
     return "gicp_pca";
 }
@@ -175,7 +177,7 @@ Linearization linearize(const std::vector<Point>& scan,const std::vector<Point>&
         const V3 r=world-q->p;
         const J36 j=jacobian(rotated);
         M3 w=M3::Identity();
-        if(method==Method::plane) w=q->n*q->n.transpose();
+        if(method==Method::plane || method==Method::guarded_plane) w=q->n*q->n.transpose();
         if(method==Method::gicp) {
             const M3 cov=q->cov+pose.R*p.cov*pose.R.transpose();
             // The covariance and correspondences are frozen within one GN step.
@@ -199,10 +201,10 @@ Spectrum spectrum(const M6& h) {
     require(values.minCoeff()>=-threshold,"non-PSD information");
     return {es.eigenvectors(),values,static_cast<int>((values.array()>threshold).count())};
 }
-V6 solve(const M6& h,const V6& g) {
+V6 solve(const M6& h,const V6& g,double relative_threshold=1e-10) {
     const auto s=spectrum(h);
     V6 inv=V6::Zero();
-    const double threshold=std::max(1e-12,s.values.maxCoeff()*1e-10);
+    const double threshold=std::max(1e-12,s.values.maxCoeff()*relative_threshold);
     for(int i=0;i<6;++i) if(s.values(i)>threshold) inv(i)=1/s.values(i);
     return -s.vectors*inv.asDiagonal()*s.vectors.transpose()*g;
 }
@@ -216,18 +218,20 @@ double yaw_information(const M6& h,int count) {
     return std::max(0.0,value)*length_scale*length_scale/std::max(1,count);
 }
 
-struct Fit { Pose pose; int iterations; };
+struct Fit { Pose pose; int iterations; const char* status; };
 Fit fit(const std::vector<Point>& scan,const std::vector<Point>& map,Pose p,Method method,bool paired=false) {
     int it=0;
+    const char* status="iteration_limit";
     for(;it<12;++it) {
         const auto l=linearize(scan,map,p,method,paired);
-        if(l.count<6) break;
-        const V6 delta=solve(l.H,l.g);
+        if(l.count<6) { status="lost_correspondences"; break; }
+        const V6 delta=solve(l.H,l.g,method==Method::guarded_plane?guard_relative_threshold:1e-10);
         require(delta.allFinite(),"nonfinite update");
         p=update(p,delta);
-        if(delta.norm()<1e-9) { ++it;break; }
+        if(delta.norm()<1e-9) { ++it;status="small_step";break; }
     }
-    return {p,it};
+    if(linearize(scan,map,p,method,paired).count<6) status="lost_correspondences";
+    return {p,it,status};
 }
 int main() try {
     const V3 ex=V3::UnitX(),ey=V3::UnitY(),ez=V3::UnitZ();
@@ -269,9 +273,27 @@ int main() try {
         require((f.t-truth.t).norm()<1e-7 &&
                 log(f.R*truth.R.transpose()).norm()<1e-7,"paired positive control");
     }
+    // A weak numerical direction must not generate a huge GN correction.
+    M6 synthetic=M6::Identity();
+    synthetic(2,2)=1e-6;
+    V6 gradient=V6::Zero();
+    gradient(2)=1e-3; gradient(3)=0.1;
+    const auto raw_delta=solve(synthetic,gradient);
+    const auto guarded_delta=solve(synthetic,gradient,guard_relative_threshold);
+    require(std::abs(raw_delta(2)+1000)<1e-8 &&
+            std::abs(guarded_delta(2))<1e-12 &&
+            std::abs(guarded_delta(3)+0.1)<1e-12,"spectral guard control");
+    // A failed association is a measurable outcome, never a successful fit.
+    Pose far=initial; far.t+=V3(100,100,100);
+    const auto lost=fit(scan_exact,target,far,Method::plane);
+    require(std::string(lost.status)=="lost_correspondences" &&
+            lost.iterations==0,"association loss control");
+    const auto good=fit(scan_exact,target,initial,Method::guarded_plane,true);
+    require((good.pose.t-truth.t).norm()<1e-7 &&
+            log(good.pose.R*truth.R.transpose()).norm()<1e-7,"guarded positive control");
     std::cout<<std::setprecision(10);
-    std::cout<<"scene,seed,density,layout,method,rank,initial_yaw_deg,final_yaw_deg,rotation_deg,position_m,matched,total,yaw_information,map_normal_deg,scan_normal_deg,iterations,layout_yaw_delta_deg,layout_position_delta_m\n";
-    int cases=0;
+    std::cout<<"scene,seed,density,layout,method,rank,initial_yaw_deg,final_yaw_deg,rotation_deg,position_m,matched,total,yaw_information,map_normal_deg,scan_normal_deg,iterations,layout_yaw_delta_deg,layout_position_delta_m,status,effective_rank\n";
+    int cases=0, lost_cases=0;
     for(const auto& scene:scenes) for(std::uint32_t seed:{2711u,2712u}) {
         const auto raw=make_scan(scene,truth,seed);
         const auto scan=estimate_geometry(raw.xyz);
@@ -283,7 +305,7 @@ int main() try {
             const auto map0=estimate_geometry(grid.xyz);
             const auto map1=estimate_geometry(jitter.xyz);
             const double mn0=normal_error(map0,grid),mn1=normal_error(map1,jitter);
-            for(auto method:{Method::plane,Method::point,Method::gicp}) {
+            for(auto method:{Method::plane,Method::point,Method::gicp,Method::guarded_plane}) {
                 const auto f0=fit(scan,map0,initial,method);
                 const auto f1=fit(scan,map1,initial,method);
                 const double layout_yaw=std::abs(log(f1.pose.R*f0.pose.R.transpose()).z())*180/pi;
@@ -294,18 +316,27 @@ int main() try {
                     const auto l=linearize(scan,map,f.pose,method);
                     const V3 e=log(f.pose.R*truth.R.transpose())*180/pi;
                     const double pos=(f.pose.t-truth.t).norm();
-                    require(e.allFinite() && std::isfinite(pos) && l.count>=6,"invalid registration result");
+                    require(e.allFinite() && std::isfinite(pos),"nonfinite registration result");
+                    const bool lost_fit=std::string(f.status)=="lost_correspondences";
+                    require(lost_fit==(l.count<6),"association status inconsistent");
+                    if(lost_fit) ++lost_cases;
+                    const auto spec=spectrum(l.H);
+                    const double cutoff=std::max(1e-12,spec.values.maxCoeff()*
+                        (method==Method::guarded_plane?guard_relative_threshold:1e-10));
+                    const auto effective_rank=(spec.values.array()>cutoff).count();
+                    const double info=lost_fit?std::numeric_limits<double>::quiet_NaN():yaw_information(l.H,l.count);
                     std::cout<<scene.name<<','<<seed<<','<<density<<','<<(layout==0?"grid":"jitter")<<','
                              <<name(method)<<','<<spectrum(l.H).rank<<",5,"<<e.z()<<','<<e.norm()<<','
-                             <<pos<<','<<l.count<<','<<scan.size()<<','<<yaw_information(l.H,l.count)<<','
-                             <<(layout==0?mn0:mn1)<<','<<sn<<','<<f.iterations<<','<<layout_yaw<<','<<layout_position<<'\n';
+                             <<pos<<','<<l.count<<','<<scan.size()<<','<<info<<','
+                             <<(layout==0?mn0:mn1)<<','<<sn<<','<<f.iterations<<','<<layout_yaw<<','<<layout_position<<','<<f.status<<','<<effective_rank<<'\n';
                     ++cases;
                 }
             }
         }
     }
-    require(cases==96,"case count mismatch");
-    std::cout<<"PASS: PCA controls and "<<cases<<" independent-sampling registration cases\n";
+    require(cases==128,"case count mismatch");
+    std::cout<<"PASS: PCA and guard controls; "<<cases<<" recorded registration cases; "
+             <<lost_cases<<" lost correspondences (not successful registrations)\n";
     return 0;
 } catch(const std::exception& e) {
     std::cerr<<"FAIL: "<<e.what()<<'\n';
