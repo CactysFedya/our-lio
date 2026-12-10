@@ -785,3 +785,8 @@ add_executable(structural_stability_benchmark tests/structural_stability_benchma
 target_link_libraries(structural_stability_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME structural_stability_benchmark COMMAND structural_stability_benchmark)
 set_tests_properties(structural_stability_benchmark PROPERTIES TIMEOUT 900)
+
+add_executable(structural_consensus_benchmark tests/structural_consensus_benchmark.cpp)
+target_link_libraries(structural_consensus_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME structural_consensus_benchmark COMMAND structural_consensus_benchmark)
+set_tests_properties(structural_consensus_benchmark PROPERTIES TIMEOUT 1200)
