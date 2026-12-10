@@ -8,7 +8,7 @@ struct Frame {
     std::map<int,V3> normals;
     Pose truth,prior;
 };
-inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic_step=0.45) {
+inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic_step=0.45,double tangent_step=0.0,double rotation_step_deg=0.0) {
     const V3 ex=V3::UnitX(),ey=V3::UnitY(),ez=V3::UnitZ();
     const double a=35*deg;
     const V3 u(std::cos(a),std::sin(a),0);
@@ -20,8 +20,11 @@ inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic
         if(frame>=5 && frame<=8)
             surfaces.erase(std::remove_if(surfaces.begin(),surfaces.end(),
                 [](const auto& s){return s.label==2;}),surfaces.end());
-        if(frame>=3 && frame<=12)
-            surfaces.push_back({100+frame,V3(-4,-3+dynamic_step*(frame-3),1.4),ex,ez,2.4,2.0});
+        if(frame>=3 && frame<=12) {
+            const double turn=rotation_step_deg*deg*(frame-3);
+            surfaces.push_back({100+frame,V3(-4+tangent_step*(frame-3),-3+dynamic_step*(frame-3),1.4),
+                V3(std::cos(turn),std::sin(turn),0),ez,2.4,2.0});
+        }
     }
     Frame f;
     f.truth.R=Eigen::AngleAxisd((12+frame*1.1)*deg,ez).toRotationMatrix();
