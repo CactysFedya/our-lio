@@ -1,0 +1,30 @@
+name: Fixed lag nonlinear research
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/fixed_lag_nonlinear_benchmark.cpp
+      - tests/structural_*.hpp
+      - CMakeLists.txt
+      - .github/workflows/fixed-lag-nonlinear.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DOUR_LIO_BUILD_ROS2=OFF
+      - name: Build
+        run: cmake --build build --parallel 2 --target fixed_lag_nonlinear_benchmark
+      - name: Run nonlinear fixed-lag qualification
+        run: ctest --test-dir build -V -R '^fixed_lag_nonlinear_benchmark$' --no-tests=error
