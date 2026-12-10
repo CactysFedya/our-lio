@@ -775,3 +775,8 @@ add_executable(shared_plane_se3_benchmark tests/shared_plane_se3_benchmark.cpp)
 target_link_libraries(shared_plane_se3_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME shared_plane_se3_benchmark COMMAND shared_plane_se3_benchmark)
 set_tests_properties(shared_plane_se3_benchmark PROPERTIES TIMEOUT 480)
+
+add_executable(structural_optimization_benchmark tests/structural_optimization_benchmark.cpp)
+target_link_libraries(structural_optimization_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME structural_optimization_benchmark COMMAND structural_optimization_benchmark)
+set_tests_properties(structural_optimization_benchmark PROPERTIES TIMEOUT 600)
