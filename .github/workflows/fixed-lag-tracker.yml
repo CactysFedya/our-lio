@@ -1,0 +1,32 @@
+name: Fixed lag tracker research
+on:
+  pull_request:
+    branches: [main, research/27-fixed-lag-nonlinear]
+    paths:
+      - tests/fixed_lag_*.cpp
+      - tests/fixed_lag_*.hpp
+      - tests/structural_*.hpp
+      - tests/structural_consensus_benchmark.cpp
+      - CMakeLists.txt
+      - .github/workflows/fixed-lag-tracker.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libeigen3-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DOUR_LIO_BUILD_ROS2=OFF
+      - name: Build
+        run: cmake --build build --parallel 2 --target fixed_lag_nonlinear_benchmark structural_consensus_benchmark fixed_lag_tracker_benchmark
+      - name: Run qualifications
+        run: ctest --test-dir build -V -R '^(fixed_lag_nonlinear|structural_consensus|fixed_lag_tracker)_benchmark$' --no-tests=error
