@@ -780,3 +780,8 @@ add_executable(structural_optimization_benchmark tests/structural_optimization_b
 target_link_libraries(structural_optimization_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME structural_optimization_benchmark COMMAND structural_optimization_benchmark)
 set_tests_properties(structural_optimization_benchmark PROPERTIES TIMEOUT 600)
+
+add_executable(structural_stability_benchmark tests/structural_stability_benchmark.cpp)
+target_link_libraries(structural_stability_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME structural_stability_benchmark COMMAND structural_stability_benchmark)
+set_tests_properties(structural_stability_benchmark PROPERTIES TIMEOUT 900)
