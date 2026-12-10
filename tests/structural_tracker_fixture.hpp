@@ -8,7 +8,7 @@ struct Frame {
     std::map<int,V3> normals;
     Pose truth,prior;
 };
-inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic_step=0.45,double tangent_step=0.0,double rotation_step_deg=0.0,bool ground_only=false) {
+inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic_step=0.45,double tangent_step=0.0,double rotation_step_deg=0.0,bool ground_only=false,int motion_start=3,int dynamic_end=12) {
     const V3 ex=V3::UnitX(),ey=V3::UnitY(),ez=V3::UnitZ();
     const double a=35*deg;
     const V3 u(std::cos(a),std::sin(a),0);
@@ -20,9 +20,11 @@ inline Frame make_frame(int frame,int scenario,std::uint32_t seed,double dynamic
         if(frame>=5 && frame<=8)
             surfaces.erase(std::remove_if(surfaces.begin(),surfaces.end(),
                 [](const auto& s){return s.label==2;}),surfaces.end());
-        if(frame>=3 && frame<=12) {
-            const double turn=rotation_step_deg*deg*(frame-3);
-            surfaces.push_back({100+frame,V3(-4+tangent_step*(frame-3),-3+dynamic_step*(frame-3),1.4),
+        if(frame>=3 && frame<=dynamic_end) {
+            const int elapsed=std::max(0,frame-motion_start);
+            const int label=motion_start>3&&frame<=motion_start?99:100+frame;
+            const double turn=rotation_step_deg*deg*elapsed;
+            surfaces.push_back({label,V3(-4+tangent_step*elapsed,-3+dynamic_step*elapsed,1.4),
                 V3(std::cos(turn),std::sin(turn),0),ez,2.4,2.0});
         }
     }

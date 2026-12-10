@@ -800,3 +800,13 @@ add_executable(fixed_lag_nonlinear_benchmark tests/fixed_lag_nonlinear_benchmark
 target_link_libraries(fixed_lag_nonlinear_benchmark PRIVATE Eigen3::Eigen)
 add_test(NAME fixed_lag_nonlinear_benchmark COMMAND fixed_lag_nonlinear_benchmark)
 set_tests_properties(fixed_lag_nonlinear_benchmark PROPERTIES TIMEOUT 1200)
+
+add_executable(fixed_lag_tracker_benchmark tests/fixed_lag_tracker_benchmark.cpp)
+target_link_libraries(fixed_lag_tracker_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME fixed_lag_tracker_benchmark COMMAND fixed_lag_tracker_benchmark)
+set_tests_properties(fixed_lag_tracker_benchmark PROPERTIES TIMEOUT 1200)
+
+add_executable(fixed_lag_rolling_benchmark tests/fixed_lag_rolling_benchmark.cpp)
+target_link_libraries(fixed_lag_rolling_benchmark PRIVATE Eigen3::Eigen)
+add_test(NAME fixed_lag_rolling_benchmark COMMAND fixed_lag_rolling_benchmark)
+set_tests_properties(fixed_lag_rolling_benchmark PROPERTIES TIMEOUT 1200)
